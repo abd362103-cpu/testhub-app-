@@ -25,6 +25,7 @@ jobs:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
       SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
 
     steps:
       - name: Checkout repository
@@ -35,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for secret_name in SUPABASE_ACCESS_TOKEN SUPABASE_PROJECT_ID SUPABASE_DB_PASSWORD; do
+          for secret_name in SUPABASE_ACCESS_TOKEN SUPABASE_PROJECT_ID SUPABASE_DB_PASSWORD SUPABASE_DB_URL; do
             if [ -z "${!secret_name:-}" ]; then
               echo "::error::Missing required GitHub Repository Secret: ${secret_name}"
               missing=1
@@ -44,6 +45,13 @@ jobs:
           if [ "$missing" -ne 0 ]; then
             exit 1
           fi
+          case "$SUPABASE_DB_URL" in
+            postgres://*|postgresql://*) ;;
+            *)
+              echo "::error::SUPABASE_DB_URL secret must be a valid PostgreSQL connection URI (Session Pooler IPv4 on port 5432)."
+              exit 1
+              ;;
+          esac
           echo "All required GitHub Secrets are configured (values masked)."
 
       - name: Setup Supabase CLI
@@ -51,12 +59,12 @@ jobs:
         with:
           version: latest
 
-      - name: Audit local Supabase directory & migration filenames
+      - name: Inspect Supabase CLI version & audit local migrations
         shell: bash
         run: |
           set -euo pipefail
-          echo "Supabase CLI version:"
-          supabase --version
+          cli_version="$(supabase --version)"
+          echo "Installed Supabase CLI version: ${cli_version}"
 
           if [ ! -f "supabase/config.toml" ]; then
             echo "::error::Missing supabase/config.toml in repository root."
@@ -69,7 +77,10 @@ jobs:
           fi
 
           {
-            echo "## تقرير فحص ترحيلات Supabase (وضع Dry-Run فقط)"
+            echo "## تقرير فحص ترحيلات Supabase (وضع Dry-Run فقط عبر IPv4 Session Pooler)"
+            echo ""
+            echo "- إصدار Supabase CLI المثبت: \`${cli_version}\`"
+            echo "- قناة الاتصال: \`SUPABASE_DB_URL\` (IPv4 Shared Session Pooler — بدون اتصال مباشر IPv6)"
             echo ""
             echo "### 1. فحص الملفات المحلية في \`supabase/migrations/\`"
             echo ""
@@ -107,54 +118,39 @@ jobs:
             echo "::warning::Detected ${short_prefix_count} migration file(s) using short numeric prefixes (001_..018_) instead of 14-digit UTC timestamps (YYYYMMDDHHmmss_name.sql). Supabase CLI may skip or reject these."
           fi
 
-      - name: Link remote Supabase project
-        shell: bash
-        run: |
-          set -euo pipefail
-          set +e
-          link_output="$(supabase link --project-ref "$SUPABASE_PROJECT_ID" 2>&1)"
-          link_status=$?
-          set -e
-          sanitized_link="$(printf '%s\n' "$link_output" | sed -E 's#(postgres(ql)?://[^:]+:)[^@]+(@)#\1[REDACTED]\3#g')"
-          if [ "$link_status" -ne 0 ]; then
-            echo "::error::Failed to link target Supabase project (exit ${link_status})."
-            printf '%s\n' "$sanitized_link"
-            {
-              echo "### 2. نتيجة ربط المشروع (\`supabase link\`)"
-              echo ""
-              echo "- الحالة: فشل الربط (\`exit ${link_status}\`)"
-              echo ""
-              echo '```text'
-              printf '%s\n' "$sanitized_link"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit "$link_status"
-          fi
-          echo "Successfully linked to target Supabase project (credentials masked)."
-
-      - name: Inspect remote migration history (supabase migration list)
+      - name: Inspect remote migration history via Session Pooler (IPv4)
         shell: bash
         run: |
           set +e
           list_help="$(supabase migration list --help 2>&1 || true)"
           list_args=()
-          if printf '%s\n' "$list_help" | grep -q -- '--remote'; then
-            list_args+=(--remote)
-          elif printf '%s\n' "$list_help" | grep -q -- '--linked'; then
-            list_args+=(--linked)
+          display_mode=""
+
+          if printf '%s\n' "$list_help" | grep -q -- '--db-url'; then
+            list_args+=(--db-url "$SUPABASE_DB_URL")
+            display_mode="--db-url [REDACTED]"
+          elif printf '%s\n' "$list_help" | grep -q -- '--remote'; then
+            list_args+=("--remote=$SUPABASE_DB_URL")
+            display_mode="--remote=[REDACTED]"
+          else
+            list_args+=(--db-url "$SUPABASE_DB_URL")
+            display_mode="--db-url [REDACTED]"
           fi
 
+          echo "Running read-only history check: supabase migration list ${display_mode}"
           list_output="$(supabase migration list "${list_args[@]}" 2>&1)"
           list_status=$?
           set -e
 
-          sanitized_list="$(printf '%s\n' "$list_output" | sed -E 's#(postgres(ql)?://[^:]+:)[^@]+(@)#\1[REDACTED]\3#g')"
+          sanitized_list="${list_output//"$SUPABASE_DB_URL"/[REDACTED_DB_URL]}"
+          sanitized_list="$(printf '%s\n' "$sanitized_list" | sed -E 's#(postgres(ql)?://[^:]+:)[^@]+(@)#\1[REDACTED]\3#g')"
           echo "=== supabase migration list (exit=${list_status}) ==="
           printf '%s\n' "$sanitized_list"
 
           {
             echo "### 2. مقارنة سجل الترحيلات (\`supabase migration list\`)"
             echo ""
+            echo "- الخيار المستخدم: \`${display_mode}\`"
             echo "- رمز الخروج: \`${list_status}\`"
             echo ""
             echo '```text'
@@ -163,7 +159,7 @@ jobs:
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Run Supabase DB Push Dry-Run (NO changes applied)
+      - name: Run Supabase DB Push Dry-Run via Session Pooler (NO changes applied)
         env:
           INCLUDE_ALL: ${{ inputs.include_all }}
         shell: bash
@@ -171,23 +167,31 @@ jobs:
           set +e
           push_help="$(supabase db push --help 2>&1 || true)"
           push_args=(--dry-run)
+          display_args=(--dry-run)
 
-          if printf '%s\n' "$push_help" | grep -q -- '--remote'; then
-            push_args+=(--remote)
-          elif printf '%s\n' "$push_help" | grep -q -- '--linked'; then
-            push_args+=(--linked)
+          if printf '%s\n' "$push_help" | grep -q -- '--db-url'; then
+            push_args+=(--db-url "$SUPABASE_DB_URL")
+            display_args+=(--db-url "[REDACTED]")
+          elif printf '%s\n' "$push_help" | grep -q -- '--remote'; then
+            push_args+=("--remote=$SUPABASE_DB_URL")
+            display_args+=("--remote=[REDACTED]")
+          else
+            push_args+=(--db-url "$SUPABASE_DB_URL")
+            display_args+=(--db-url "[REDACTED]")
           fi
 
           if [ "${INCLUDE_ALL:-false}" = "true" ] && printf '%s\n' "$push_help" | grep -q -- '--include-all'; then
             push_args+=(--include-all)
+            display_args+=(--include-all)
           fi
 
-          echo "Running read-only check: supabase db push ${push_args[*]}"
+          echo "Running read-only dry-run: supabase db push ${display_args[*]}"
           dry_run_output="$(supabase db push "${push_args[@]}" 2>&1)"
           dry_run_status=$?
           set -e
 
-          sanitized_dry_run="$(printf '%s\n' "$dry_run_output" | sed -E 's#(postgres(ql)?://[^:]+:)[^@]+(@)#\1[REDACTED]\3#g')"
+          sanitized_dry_run="${dry_run_output//"$SUPABASE_DB_URL"/[REDACTED_DB_URL]}"
+          sanitized_dry_run="$(printf '%s\n' "$sanitized_dry_run" | sed -E 's#(postgres(ql)?://[^:]+:)[^@]+(@)#\1[REDACTED]\3#g')"
           echo "=== supabase db push --dry-run (exit=${dry_run_status}) ==="
           printf '%s\n' "$sanitized_dry_run"
 
@@ -195,6 +199,7 @@ jobs:
             echo "### 3. نتيجة الفحص التجريبي (\`supabase db push --dry-run\`)"
             echo ""
             echo "- الوضع: **DRY-RUN فقط — لم يُنفذ أي تغيير على قاعدة البيانات**"
+            echo "- الأمر المنفذ: \`supabase db push ${display_args[*]}\`"
             echo "- رمز الخروج (Exit Code): \`${dry_run_status}\`"
             echo ""
             echo '```text'
