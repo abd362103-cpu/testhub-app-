@@ -1,0 +1,3 @@
+# Supabase CLI local configuration for TestHub
+# Remote project linking uses GitHub Secret SUPABASE_PROJECT_ID at runtime.
+project_id = "testhub"

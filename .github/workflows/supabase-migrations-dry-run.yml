@@ -1,0 +1,208 @@
+name: Supabase Migrations Dry-Run Check
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_all:
+        description: 'تضمين الترحيلات خارج الترتيب في الفحص التجريبي (--include-all)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-migrations-dry-run
+  cancel-in-progress: false
+
+jobs:
+  dry-run-migrations:
+    name: Check Pending Supabase Migrations (Dry-Run Only)
+    runs-on: ubuntu-latest
+
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required GitHub Secrets (without exposing values)
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          for secret_name in SUPABASE_ACCESS_TOKEN SUPABASE_PROJECT_ID SUPABASE_DB_PASSWORD; do
+            if [ -z "${!secret_name:-}" ]; then
+              echo "::error::Missing required GitHub Repository Secret: ${secret_name}"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All required GitHub Secrets are configured (values masked)."
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: latest
+
+      - name: Audit local Supabase directory & migration filenames
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Supabase CLI version:"
+          supabase --version
+
+          if [ ! -f "supabase/config.toml" ]; then
+            echo "::error::Missing supabase/config.toml in repository root."
+            exit 1
+          fi
+
+          if [ ! -d "supabase/migrations" ]; then
+            echo "::error::Missing supabase/migrations directory."
+            exit 1
+          fi
+
+          {
+            echo "## تقرير فحص ترحيلات Supabase (وضع Dry-Run فقط)"
+            echo ""
+            echo "### 1. فحص الملفات المحلية في \`supabase/migrations/\`"
+            echo ""
+            echo "| الملف | صيغة التسمية | الملاحظة |"
+            echo "| --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          total_files=0
+          short_prefix_count=0
+          invalid_files=0
+
+          while IFS= read -r -d '' file_path; do
+            file_name="$(basename "$file_path")"
+            total_files=$((total_files + 1))
+            if [[ "$file_name" =~ ^[0-9]{14}_.+\.sql$ ]]; then
+              echo "| \`${file_name}\` | Timestamp قياسي (14 خانة) | متوافق |" >> "$GITHUB_STEP_SUMMARY"
+            elif [[ "$file_name" =~ ^[0-9]+_.+\.sql$ ]]; then
+              short_prefix_count=$((short_prefix_count + 1))
+              echo "| \`${file_name}\` | بادئة رقمية قصيرة (\`001_\`.. إلخ) | قد يتخطاها CLI أو يرفضها لأنه يتطلب 14 خانة تاريخ |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              invalid_files=$((invalid_files + 1))
+              echo "| \`${file_name}\` | غير قياسي | مرفوض/غير صالح كملف ترحيل |" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done < <(find supabase/migrations -maxdepth 1 -type f -print0 | sort -z)
+
+          {
+            echo ""
+            echo "- إجمالي الملفات في \`supabase/migrations/\`: **${total_files}**"
+            echo "- ملفات ببادئة رقمية قصيرة (غير 14 خانة): **${short_prefix_count}**"
+            echo "- ملفات غير صالحة: **${invalid_files}**"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$short_prefix_count" -gt 0 ]; then
+            echo "::warning::Detected ${short_prefix_count} migration file(s) using short numeric prefixes (001_..018_) instead of 14-digit UTC timestamps (YYYYMMDDHHmmss_name.sql). Supabase CLI may skip or reject these."
+          fi
+
+      - name: Link remote Supabase project
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          link_output="$(supabase link --project-ref "$SUPABASE_PROJECT_ID" 2>&1)"
+          link_status=$?
+          set -e
+          sanitized_link="$(printf '%s\n' "$link_output" | sed -E 's#(postgres(ql)?://[^:]+:)[^@]+(@)#\1[REDACTED]\3#g')"
+          if [ "$link_status" -ne 0 ]; then
+            echo "::error::Failed to link target Supabase project (exit ${link_status})."
+            printf '%s\n' "$sanitized_link"
+            {
+              echo "### 2. نتيجة ربط المشروع (\`supabase link\`)"
+              echo ""
+              echo "- الحالة: فشل الربط (\`exit ${link_status}\`)"
+              echo ""
+              echo '```text'
+              printf '%s\n' "$sanitized_link"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$link_status"
+          fi
+          echo "Successfully linked to target Supabase project (credentials masked)."
+
+      - name: Inspect remote migration history (supabase migration list)
+        shell: bash
+        run: |
+          set +e
+          list_help="$(supabase migration list --help 2>&1 || true)"
+          list_args=()
+          if printf '%s\n' "$list_help" | grep -q -- '--remote'; then
+            list_args+=(--remote)
+          elif printf '%s\n' "$list_help" | grep -q -- '--linked'; then
+            list_args+=(--linked)
+          fi
+
+          list_output="$(supabase migration list "${list_args[@]}" 2>&1)"
+          list_status=$?
+          set -e
+
+          sanitized_list="$(printf '%s\n' "$list_output" | sed -E 's#(postgres(ql)?://[^:]+:)[^@]+(@)#\1[REDACTED]\3#g')"
+          echo "=== supabase migration list (exit=${list_status}) ==="
+          printf '%s\n' "$sanitized_list"
+
+          {
+            echo "### 2. مقارنة سجل الترحيلات (\`supabase migration list\`)"
+            echo ""
+            echo "- رمز الخروج: \`${list_status}\`"
+            echo ""
+            echo '```text'
+            printf '%s\n' "$sanitized_list"
+            echo '```'
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run Supabase DB Push Dry-Run (NO changes applied)
+        env:
+          INCLUDE_ALL: ${{ inputs.include_all }}
+        shell: bash
+        run: |
+          set +e
+          push_help="$(supabase db push --help 2>&1 || true)"
+          push_args=(--dry-run)
+
+          if printf '%s\n' "$push_help" | grep -q -- '--remote'; then
+            push_args+=(--remote)
+          elif printf '%s\n' "$push_help" | grep -q -- '--linked'; then
+            push_args+=(--linked)
+          fi
+
+          if [ "${INCLUDE_ALL:-false}" = "true" ] && printf '%s\n' "$push_help" | grep -q -- '--include-all'; then
+            push_args+=(--include-all)
+          fi
+
+          echo "Running read-only check: supabase db push ${push_args[*]}"
+          dry_run_output="$(supabase db push "${push_args[@]}" 2>&1)"
+          dry_run_status=$?
+          set -e
+
+          sanitized_dry_run="$(printf '%s\n' "$dry_run_output" | sed -E 's#(postgres(ql)?://[^:]+:)[^@]+(@)#\1[REDACTED]\3#g')"
+          echo "=== supabase db push --dry-run (exit=${dry_run_status}) ==="
+          printf '%s\n' "$sanitized_dry_run"
+
+          {
+            echo "### 3. نتيجة الفحص التجريبي (\`supabase db push --dry-run\`)"
+            echo ""
+            echo "- الوضع: **DRY-RUN فقط — لم يُنفذ أي تغيير على قاعدة البيانات**"
+            echo "- رمز الخروج (Exit Code): \`${dry_run_status}\`"
+            echo ""
+            echo '```text'
+            printf '%s\n' "$sanitized_dry_run"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$dry_run_status" -ne 0 ]; then
+            echo "::error::supabase db push --dry-run reported conflicts or errors (exit ${dry_run_status})."
+            exit "$dry_run_status"
+          fi
