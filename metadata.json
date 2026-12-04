@@ -1,0 +1,6 @@
+{
+  "name": "TestHub – مركز اختبار التطبيقات",
+  "description": "منصة ذكية متكاملة لاختبار تطبيقات الموبايل قبل النشر على Google Play Console، متابعة الاختبار المغلق، إدارة الأخطاء، وحساب جاهزية الإطلاق.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
