@@ -16,17 +16,72 @@
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
+CREATE OR REPLACE FUNCTION public.firebase_uid()
+RETURNS text
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT COALESCE(
+    NULLIF(auth.jwt() ->> 'sub', ''),
+    NULLIF(auth.jwt() ->> 'user_id', '')
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_app_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.users u
+    WHERE u.id = public.firebase_uid()
+      AND COALESCE(u.is_admin, false) = true
+      AND COALESCE(u.is_banned, false) = false
+  );
+$$;
+
 -- ============================================================================
 -- SECTION 1: Ensure Governance & Trust Columns on public.users
 -- ============================================================================
 
 ALTER TABLE public.users
   ADD COLUMN IF NOT EXISTS is_verified_badge boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS user_badges jsonb NOT NULL DEFAULT '[]'::jsonb,
   ADD COLUMN IF NOT EXISTS staff_role text NOT NULL DEFAULT 'user',
   ADD COLUMN IF NOT EXISTS staff_permissions jsonb NOT NULL DEFAULT '{}'::jsonb,
   ADD COLUMN IF NOT EXISTS trust_score integer NOT NULL DEFAULT 100,
   ADD COLUMN IF NOT EXISTS negative_notes_count integer NOT NULL DEFAULT 0;
+
+DO $$
+DECLARE
+  v_data_type text;
+BEGIN
+  SELECT c.data_type
+  INTO v_data_type
+  FROM information_schema.columns c
+  WHERE c.table_schema = 'public'
+    AND c.table_name = 'users'
+    AND c.column_name = 'user_badges';
+
+  IF v_data_type IS NULL THEN
+    ALTER TABLE public.users
+      ADD COLUMN user_badges jsonb NOT NULL DEFAULT '[]'::jsonb;
+  ELSIF v_data_type = 'ARRAY' THEN
+    ALTER TABLE public.users ALTER COLUMN user_badges DROP DEFAULT;
+    ALTER TABLE public.users
+      ALTER COLUMN user_badges TYPE jsonb
+      USING COALESCE(to_jsonb(user_badges), '[]'::jsonb);
+    UPDATE public.users SET user_badges = '[]'::jsonb WHERE user_badges IS NULL;
+    ALTER TABLE public.users ALTER COLUMN user_badges SET DEFAULT '[]'::jsonb;
+    ALTER TABLE public.users ALTER COLUMN user_badges SET NOT NULL;
+  ELSE
+    UPDATE public.users SET user_badges = '[]'::jsonb WHERE user_badges IS NULL;
+    ALTER TABLE public.users ALTER COLUMN user_badges SET DEFAULT '[]'::jsonb;
+    ALTER TABLE public.users ALTER COLUMN user_badges SET NOT NULL;
+  END IF;
+END $$;
 
 -- ============================================================================
 -- SECTION 2: Admin-Configurable Star System Settings
@@ -180,6 +235,9 @@ DROP TRIGGER IF EXISTS trg_cards_guard_group_lifecycle ON public.cards;
 ALTER TABLE public.cards DROP CONSTRAINT IF EXISTS chk_cards_required_testers_range;
 
 ALTER TABLE public.cards
+  ADD COLUMN IF NOT EXISTS local_code text,
+  ADD COLUMN IF NOT EXISTS local_url text,
+  ADD COLUMN IF NOT EXISTS shareable_url text,
   ADD COLUMN IF NOT EXISTS package_name text,
   ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'available',
   ADD COLUMN IF NOT EXISTS reward_stars_snapshot integer NOT NULL DEFAULT 17,
@@ -195,6 +253,21 @@ ALTER TABLE public.cards
   ADD COLUMN IF NOT EXISTS is_group_only boolean NOT NULL DEFAULT false;
 
 DO $$
+DECLARE
+  v_col text;
+BEGIN
+  FOREACH v_col IN ARRAY ARRAY['local_code', 'local_url', 'shareable_url'] LOOP
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'cards'
+        AND column_name = v_col AND is_nullable = 'NO'
+    ) THEN
+      EXECUTE format('ALTER TABLE public.cards ALTER COLUMN %I DROP NOT NULL', v_col);
+    END IF;
+  END LOOP;
+END $$;
+
+DO $$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint
@@ -203,7 +276,7 @@ BEGIN
   ) THEN
     ALTER TABLE public.cards
       ADD CONSTRAINT chk_cards_individual_status
-      CHECK (status IN ('available', 'testing', 'completed', 'insufficient_balance', 'suspended', 'deleted_violations'));
+      CHECK (status IN ('available', 'testing', 'completed', 'insufficient_balance', 'suspended', 'deleted_violations')) NOT VALID;
   END IF;
 END $$;
 
@@ -231,8 +304,9 @@ CREATE POLICY cards_select_public_or_owner ON public.cards
     public.is_app_admin()
     OR owner_id = public.firebase_uid()
     OR (
-      status <> 'deleted_violations'
+      COALESCE(status, 'available') <> 'deleted_violations'
       AND COALESCE(is_suspended, false) = false
+      AND COALESCE(is_group_only, false) = false
     )
   );
 
@@ -552,11 +626,16 @@ GRANT SELECT ON TABLE public.admin_audit_logs TO authenticated;
 -- SECTION 6: Private Storage Security for 'proofs' Bucket
 -- ============================================================================
 
-UPDATE storage.buckets
-SET public = false,
-    file_size_limit = 5242880,
-    allowed_mime_types = ARRAY['image/png', 'image/jpeg', 'image/webp']
-WHERE id = 'proofs';
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES
+  ('public-assets', 'public-assets', true, 5242880, ARRAY['image/png', 'image/jpeg', 'image/webp']),
+  ('proofs', 'proofs', false, 5242880, ARRAY['image/png', 'image/jpeg', 'image/webp']),
+  ('chat-uploads', 'chat-uploads', false, 5242880, ARRAY['image/png', 'image/jpeg', 'image/webp']),
+  ('group-proofs', 'group-proofs', false, 5242880, ARRAY['image/png', 'image/jpeg', 'image/webp'])
+ON CONFLICT (id) DO UPDATE SET
+  public = EXCLUDED.public,
+  file_size_limit = EXCLUDED.file_size_limit,
+  allowed_mime_types = EXCLUDED.allowed_mime_types;
 
 DROP POLICY IF EXISTS "testhub_storage_public_read" ON storage.objects;
 DROP POLICY IF EXISTS testhub_storage_public_read ON storage.objects;
@@ -901,6 +980,7 @@ BEGIN
     );
   END IF;
 
+  INSERT INTO public.star_system_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
   SELECT * INTO v_settings FROM public.star_system_settings WHERE id = 1;
   v_bonus := COALESCE(v_settings.publish_reward_stars, 5);
   v_snapshot_reward := COALESCE(v_settings.download_proof_reward_stars, 3)
@@ -991,7 +1071,7 @@ BEGIN
       'success',
       false,
       now()
-    );
+    ) ON CONFLICT (id) DO NOTHING;
   END IF;
 
   PERFORM public.refresh_owner_cards_balance_status(v_uid);
@@ -2519,28 +2599,49 @@ AS $$
 DECLARE
   v_uid text := public.firebase_uid();
   v_is_admin boolean := public.is_app_admin();
+  v_clean_card_id text := trim(COALESCE(p_card_id, ''));
   v_card public.cards%ROWTYPE;
   v_task RECORD;
   v_released_total integer := 0;
   v_owner_wallet public.user_wallets%ROWTYPE;
+  v_affected_group_ids uuid[];
+  v_fingerprint_ids uuid[];
+  v_gid uuid;
+  v_remaining integer;
+  v_previous_icon text := '';
 BEGIN
+  PERFORM set_config('testhub.internal_call', 'on', true);
+
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'Firebase authentication required';
   END IF;
 
-  SELECT * INTO v_card FROM public.cards WHERE id = p_card_id FOR UPDATE;
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('deleted', false, 'reason', 'not_found');
+  IF v_clean_card_id = '' THEN
+    RAISE EXCEPTION 'Application ID is required';
   END IF;
 
-  IF NOT v_is_admin AND v_card.owner_id <> v_uid THEN
+  SELECT * INTO v_card FROM public.cards WHERE id = v_clean_card_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object(
+      'deleted', true,
+      'already_missing', true,
+      'card_id', v_clean_card_id,
+      'app_id', v_clean_card_id,
+      'released_stars', 0,
+      'previous_icon_url', ''
+    );
+  END IF;
+
+  IF NOT v_is_admin AND v_card.owner_id IS DISTINCT FROM v_uid THEN
     RAISE EXCEPTION 'Forbidden: only the card owner or admin can delete this card';
   END IF;
+
+  v_previous_icon := COALESCE(v_card.app_icon_url, '');
 
   -- Release any unspent reserved escrow stars back to owner before deleting tasks/card
   FOR v_task IN
     SELECT * FROM public.individual_test_tasks
-    WHERE card_id = p_card_id AND reserved_stars_remaining > 0
+    WHERE card_id = v_clean_card_id AND reserved_stars_remaining > 0
     FOR UPDATE
   LOOP
     v_released_total := v_released_total + v_task.reserved_stars_remaining;
@@ -2565,29 +2666,76 @@ BEGIN
     );
   END IF;
 
-  -- Clean up any residual legacy group links if still present
-  IF to_regclass('public.group_private_messages') IS NOT NULL THEN
-    DELETE FROM public.group_private_messages WHERE app_id = p_card_id;
-  END IF;
-  IF to_regclass('public.group_daily_proof_attempts') IS NOT NULL THEN
-    DELETE FROM public.group_daily_proof_attempts WHERE proof_id IN (
-      SELECT id FROM public.group_daily_proofs WHERE app_id = p_card_id
-    );
-  END IF;
-  IF to_regclass('public.group_daily_proofs') IS NOT NULL THEN
-    DELETE FROM public.group_daily_proofs WHERE app_id = p_card_id;
-  END IF;
-  IF to_regclass('public.group_app_tasks') IS NOT NULL THEN
-    DELETE FROM public.group_app_tasks WHERE app_id = p_card_id;
-  END IF;
-  IF to_regclass('public.group_apps') IS NOT NULL THEN
-    DELETE FROM public.group_apps WHERE app_id = p_card_id;
-  END IF;
+  -- Clean up any residual legacy group links safely (group_members uses app_id)
   IF to_regclass('public.group_members') IS NOT NULL THEN
-    DELETE FROM public.group_members WHERE my_app_id = p_card_id;
+    SELECT
+      ARRAY_AGG(DISTINCT gm.group_id),
+      ARRAY_AGG(DISTINCT gm.fingerprint_id) FILTER (WHERE gm.fingerprint_id IS NOT NULL)
+    INTO v_affected_group_ids, v_fingerprint_ids
+    FROM public.group_members gm
+    WHERE gm.app_id = v_card.id;
+
+    IF v_affected_group_ids IS NOT NULL AND array_length(v_affected_group_ids, 1) > 0 THEN
+      PERFORM 1
+      FROM public.test_groups tg
+      WHERE tg.id = ANY(v_affected_group_ids)
+      ORDER BY tg.id
+      FOR UPDATE;
+    END IF;
   END IF;
 
-  DELETE FROM public.cards WHERE id = p_card_id;
+  IF to_regclass('public.group_private_messages') IS NOT NULL THEN
+    DELETE FROM public.group_private_messages WHERE app_id = v_card.id;
+  END IF;
+  IF to_regclass('public.group_daily_proof_attempts') IS NOT NULL AND to_regclass('public.group_daily_proofs') IS NOT NULL THEN
+    DELETE FROM public.group_daily_proof_attempts
+    WHERE proof_id IN (SELECT id FROM public.group_daily_proofs WHERE app_id = v_card.id);
+  END IF;
+  IF to_regclass('public.group_daily_proofs') IS NOT NULL THEN
+    DELETE FROM public.group_daily_proofs WHERE app_id = v_card.id;
+  END IF;
+  IF to_regclass('public.group_app_tasks') IS NOT NULL THEN
+    DELETE FROM public.group_app_tasks WHERE app_id = v_card.id;
+  END IF;
+  IF to_regclass('public.group_apps') IS NOT NULL THEN
+    DELETE FROM public.group_apps WHERE app_id = v_card.id;
+  END IF;
+  IF to_regclass('public.group_members') IS NOT NULL THEN
+    DELETE FROM public.group_members WHERE app_id = v_card.id;
+  END IF;
+  IF to_regclass('public.app_fingerprints') IS NOT NULL THEN
+    DELETE FROM public.app_fingerprints
+    WHERE app_id = v_card.id
+       OR (v_fingerprint_ids IS NOT NULL AND id = ANY(v_fingerprint_ids));
+  END IF;
+
+  IF v_affected_group_ids IS NOT NULL THEN
+    FOREACH v_gid IN ARRAY v_affected_group_ids LOOP
+      SELECT COUNT(*)::integer INTO v_remaining
+      FROM public.group_members gm2
+      WHERE gm2.group_id = v_gid;
+
+      UPDATE public.test_groups
+      SET member_count = v_remaining,
+          apps_count = v_remaining
+      WHERE id = v_gid;
+    END LOOP;
+  END IF;
+
+  IF to_regclass('public.exchange_requests') IS NOT NULL THEN
+    DELETE FROM public.exchange_requests WHERE card_id = v_card.id OR tester_card_id = v_card.id;
+  END IF;
+  IF to_regclass('public.shared_sessions') IS NOT NULL THEN
+    DELETE FROM public.shared_sessions WHERE card_id = v_card.id OR card_id_a = v_card.id OR card_id_b = v_card.id;
+  END IF;
+  IF to_regclass('public.daily_proofs') IS NOT NULL THEN
+    DELETE FROM public.daily_proofs WHERE card_id = v_card.id;
+  END IF;
+  IF to_regclass('public.reviews') IS NOT NULL THEN
+    DELETE FROM public.reviews WHERE card_id = v_card.id OR target_card_id = v_card.id;
+  END IF;
+
+  DELETE FROM public.cards WHERE id = v_card.id;
 
   IF v_is_admin THEN
     INSERT INTO public.admin_audit_logs (actor_id, action_type, target_user_id, target_card_id, details)
@@ -2595,12 +2743,19 @@ BEGIN
       v_uid,
       'admin_delete_card',
       v_card.owner_id,
-      p_card_id,
+      v_card.id,
       jsonb_build_object('app_name', v_card.app_name, 'released_stars', v_released_total)
     );
   END IF;
 
-  RETURN jsonb_build_object('deleted', true, 'card_id', p_card_id, 'released_stars', v_released_total);
+  RETURN jsonb_build_object(
+    'deleted', true,
+    'already_missing', false,
+    'card_id', v_card.id,
+    'app_id', v_card.id,
+    'previous_icon_url', v_previous_icon,
+    'released_stars', v_released_total
+  );
 END;
 $$;
 
@@ -2611,93 +2766,244 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_new_uid text := public.firebase_uid();
+  v_caller text := public.firebase_uid();
   v_jwt jsonb := COALESCE(auth.jwt(), '{}'::jsonb);
-  v_email text := lower(trim(COALESCE(v_jwt ->> 'email', '')));
-  v_email_verified boolean := COALESCE((v_jwt ->> 'email_verified')::boolean, false);
-  v_old_user public.users%ROWTYPE;
-  v_new_user public.users%ROWTYPE;
+  v_jwt_email text := lower(trim(COALESCE(v_jwt ->> 'email', '')));
+  v_jwt_verified boolean := COALESCE((v_jwt ->> 'email_verified')::boolean, false);
+  v_old_ids text[];
+  v_old_id text;
+  v_caller_row public.users%ROWTYPE;
+  v_caller_exists boolean := false;
+  v_old_rec public.users%ROWTYPE;
+  v_final_row public.users%ROWTYPE;
+  v_merged_admin boolean := false;
+  v_merged_banned boolean := false;
+  v_merged_restricted boolean := false;
+  v_merged_verified_badge boolean := false;
+  v_merged_badges jsonb := '[]'::jsonb;
+  v_merged_staff_role text := 'user';
+  v_merged_staff_perms jsonb := '{}'::jsonb;
+  v_merged_neg_notes integer := 0;
+  v_merged_trust_score integer := 100;
+  v_min_created timestamptz;
+  v_best_name text;
+  v_best_avatar text;
+  v_canonical_email text;
   v_old_wallet public.user_wallets%ROWTYPE;
   v_new_wallet public.user_wallets%ROWTYPE;
-  v_migrated_ids text[] := ARRAY[]::text[];
 BEGIN
-  IF v_new_uid IS NULL OR v_email = '' OR NOT v_email_verified THEN
-    RETURN jsonb_build_object('reconciled', false, 'reason', 'unverified_or_missing_email');
+  IF v_caller IS NULL OR trim(v_caller) = '' THEN
+    RETURN NULL;
   END IF;
 
-  SELECT * INTO v_new_user FROM public.users WHERE id = v_new_uid;
+  IF NOT v_jwt_verified
+     OR v_jwt_email = ''
+     OR v_jwt_email = 'developer@testhub.local'
+     OR v_jwt_email !~ '^[^\s@]+@[^\s@]+\.[^\s@]+$' THEN
+    SELECT * INTO v_caller_row FROM public.users WHERE id = v_caller;
+    IF FOUND THEN
+      RETURN to_jsonb(v_caller_row);
+    END IF;
+    RETURN NULL;
+  END IF;
 
-  SELECT * INTO v_old_user
-  FROM public.users
-  WHERE lower(trim(email)) = v_email
-    AND id <> v_new_uid
-  ORDER BY is_admin DESC, created_at ASC
+  PERFORM pg_advisory_xact_lock(hashtext('uid_reconcile_' || v_jwt_email));
+
+  SELECT array_agg(u.id ORDER BY u.is_admin DESC, u.created_at ASC)
+  INTO v_old_ids
+  FROM public.users u
+  WHERE lower(trim(u.email)) = v_jwt_email
+    AND u.id <> v_caller;
+
+  SELECT * INTO v_caller_row FROM public.users WHERE id = v_caller;
+  v_caller_exists := FOUND;
+
+  IF v_old_ids IS NULL OR array_length(v_old_ids, 1) IS NULL THEN
+    IF v_caller_exists THEN
+      RETURN to_jsonb(v_caller_row);
+    END IF;
+    RETURN NULL;
+  END IF;
+
+  PERFORM set_config('testhub.internal_call', 'on', true);
+  PERFORM set_config('testhub.internal_uid_migration', 'on', true);
+
+  SELECT * INTO v_old_rec
+  FROM public.users u
+  WHERE u.id = ANY(v_old_ids)
+  ORDER BY u.is_admin DESC, u.created_at ASC
   LIMIT 1;
 
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('reconciled', false, 'reason', 'no_legacy_uid_found');
+  SELECT
+    COALESCE(bool_or(u.is_admin), false),
+    COALESCE(bool_or(u.is_banned), false),
+    COALESCE(bool_or(u.is_restricted), false),
+    COALESCE(bool_or(u.is_verified_badge), false),
+    COALESCE(SUM(COALESCE(u.negative_notes_count, 0)), 0)::integer,
+    COALESCE(MIN(COALESCE(u.trust_score, 100)), 100)::integer,
+    MIN(u.created_at)
+  INTO
+    v_merged_admin,
+    v_merged_banned,
+    v_merged_restricted,
+    v_merged_verified_badge,
+    v_merged_neg_notes,
+    v_merged_trust_score,
+    v_min_created
+  FROM public.users u
+  WHERE u.id = v_caller OR u.id = ANY(v_old_ids);
+
+  SELECT COALESCE(jsonb_agg(DISTINCT badge_val), '[]'::jsonb)
+  INTO v_merged_badges
+  FROM (
+    SELECT jsonb_array_elements_text(
+      CASE WHEN jsonb_typeof(u.user_badges) = 'array' THEN u.user_badges ELSE '[]'::jsonb END
+    ) AS badge_val
+    FROM public.users u
+    WHERE u.id = v_caller OR u.id = ANY(v_old_ids)
+  ) b
+  WHERE trim(COALESCE(badge_val, '')) <> '';
+
+  SELECT COALESCE((
+    SELECT u.staff_role
+    FROM public.users u
+    WHERE (u.id = v_caller OR u.id = ANY(v_old_ids))
+      AND u.staff_role IN ('supervisor', 'moderator')
+    ORDER BY (u.id = v_caller) DESC, u.is_admin DESC, u.created_at ASC
+    LIMIT 1
+  ), 'user') INTO v_merged_staff_role;
+
+  SELECT COALESCE((
+    SELECT jsonb_object_agg(k, true)
+    FROM (
+      SELECT DISTINCT kv.key AS k
+      FROM public.users u,
+           jsonb_each(CASE WHEN jsonb_typeof(u.staff_permissions) = 'object' THEN u.staff_permissions ELSE '{}'::jsonb END) AS kv
+      WHERE (u.id = v_caller OR u.id = ANY(v_old_ids))
+        AND kv.value = 'true'::jsonb
+    ) perms
+  ), '{}'::jsonb) INTO v_merged_staff_perms;
+
+  IF v_merged_staff_role = 'user' THEN
+    v_merged_staff_perms := '{}'::jsonb;
   END IF;
 
-  PERFORM set_config('testhub.internal_uid_migration', 'on', true);
-  PERFORM set_config('testhub.internal_call', 'on', true);
+  v_canonical_email := COALESCE(NULLIF(trim(v_old_rec.email), ''), v_jwt_email);
+  v_best_name := COALESCE(
+    NULLIF(NULLIF(trim(v_caller_row.name), ''), 'مطور TestHub'),
+    NULLIF(NULLIF(trim(v_old_rec.name), ''), 'مطور TestHub'),
+    NULLIF(trim(v_jwt ->> 'name'), ''),
+    'مطور TestHub'
+  );
+  v_best_avatar := COALESCE(
+    NULLIF(trim(v_caller_row.avatar_url), ''),
+    NULLIF(trim(v_old_rec.avatar_url), ''),
+    ''
+  );
 
-  IF v_new_user.id IS NULL THEN
-    INSERT INTO public.users (
-      id, email, name, avatar_url, is_email_verified, is_admin, is_banned, is_restricted,
-      is_verified_badge, user_badges, staff_role, staff_permissions, trust_score, negative_notes_count, created_at
-    ) VALUES (
-      v_new_uid, v_old_user.email, v_old_user.name, v_old_user.avatar_url, true,
-      v_old_user.is_admin, v_old_user.is_banned, v_old_user.is_restricted,
-      v_old_user.is_verified_badge, v_old_user.user_badges, v_old_user.staff_role,
-      v_old_user.staff_permissions, v_old_user.trust_score, v_old_user.negative_notes_count, v_old_user.created_at
-    ) ON CONFLICT (id) DO NOTHING;
-  ELSE
+  -- Clear email on old rows first so idx_users_email_unique does not raise 23505
+  UPDATE public.users
+  SET email = '',
+      updated_at = now()
+  WHERE id = ANY(v_old_ids);
+
+  IF v_caller_exists THEN
     UPDATE public.users
-    SET is_admin = COALESCE(v_new_user.is_admin, false) OR COALESCE(v_old_user.is_admin, false),
-        is_verified_badge = COALESCE(v_new_user.is_verified_badge, false) OR COALESCE(v_old_user.is_verified_badge, false),
-        staff_role = CASE WHEN v_old_user.staff_role <> 'user' THEN v_old_user.staff_role ELSE v_new_user.staff_role END
-    WHERE id = v_new_uid;
+    SET email = COALESCE(NULLIF(trim(email), ''), v_canonical_email),
+        name = v_best_name,
+        avatar_url = v_best_avatar,
+        is_email_verified = true,
+        is_admin = v_merged_admin,
+        is_banned = v_merged_banned,
+        is_restricted = v_merged_restricted,
+        is_verified_badge = v_merged_verified_badge,
+        user_badges = v_merged_badges,
+        staff_role = v_merged_staff_role,
+        staff_permissions = v_merged_staff_perms,
+        negative_notes_count = v_merged_neg_notes,
+        trust_score = v_merged_trust_score,
+        created_at = COALESCE(v_min_created, created_at),
+        updated_at = now()
+    WHERE id = v_caller;
+  ELSE
+    INSERT INTO public.users (
+      id, email, name, avatar_url, is_email_verified,
+      is_admin, is_banned, is_restricted,
+      is_verified_badge, user_badges, staff_role, staff_permissions,
+      trust_score, negative_notes_count, created_at, updated_at
+    ) VALUES (
+      v_caller, v_canonical_email, v_best_name, v_best_avatar, true,
+      v_merged_admin, v_merged_banned, v_merged_restricted,
+      v_merged_verified_badge, v_merged_badges, v_merged_staff_role, v_merged_staff_perms,
+      v_merged_trust_score, v_merged_neg_notes, COALESCE(v_min_created, now()), now()
+    ) ON CONFLICT (id) DO NOTHING;
   END IF;
 
-  -- Merge wallet safely
-  SELECT * INTO v_old_wallet FROM public.user_wallets WHERE user_id = v_old_user.id;
-  IF FOUND THEN
-    v_new_wallet := public.ensure_user_wallet(v_new_uid);
-    UPDATE public.user_wallets
-    SET available_stars = available_stars + v_old_wallet.available_stars,
-        reserved_stars = reserved_stars + v_old_wallet.reserved_stars,
-        total_earned_stars = total_earned_stars + v_old_wallet.total_earned_stars,
-        total_spent_stars = total_spent_stars + v_old_wallet.total_spent_stars,
-        total_penalties_paid = total_penalties_paid + v_old_wallet.total_penalties_paid,
-        total_penalties_received = total_penalties_received + v_old_wallet.total_penalties_received,
-        violations_count = violations_count + v_old_wallet.violations_count,
-        commitment_points = commitment_points + v_old_wallet.commitment_points,
-        negative_notes_count = negative_notes_count + v_old_wallet.negative_notes_count,
-        is_frozen = is_frozen OR v_old_wallet.is_frozen,
-        freeze_reason = COALESCE(freeze_reason, v_old_wallet.freeze_reason)
-    WHERE user_id = v_new_uid;
-    DELETE FROM public.user_wallets WHERE user_id = v_old_user.id;
-  END IF;
+  -- Merge legacy wallets before reparenting child records
+  v_new_wallet := public.ensure_user_wallet(v_caller);
+  FOREACH v_old_id IN ARRAY v_old_ids LOOP
+    SELECT * INTO v_old_wallet FROM public.user_wallets WHERE user_id = v_old_id;
+    IF FOUND THEN
+      UPDATE public.user_wallets
+      SET available_stars = available_stars + v_old_wallet.available_stars,
+          reserved_stars = reserved_stars + v_old_wallet.reserved_stars,
+          total_earned_stars = total_earned_stars + v_old_wallet.total_earned_stars,
+          total_spent_stars = total_spent_stars + v_old_wallet.total_spent_stars,
+          total_penalties_paid = total_penalties_paid + v_old_wallet.total_penalties_paid,
+          total_penalties_received = total_penalties_received + v_old_wallet.total_penalties_received,
+          violations_count = violations_count + v_old_wallet.violations_count,
+          commitment_points = commitment_points + v_old_wallet.commitment_points,
+          negative_notes_count = negative_notes_count + v_old_wallet.negative_notes_count,
+          is_frozen = is_frozen OR v_old_wallet.is_frozen,
+          freeze_reason = COALESCE(freeze_reason, v_old_wallet.freeze_reason),
+          updated_at = now()
+      WHERE user_id = v_caller;
 
-  UPDATE public.cards SET owner_id = v_new_uid WHERE owner_id = v_old_user.id;
-  UPDATE public.individual_test_tasks SET tester_id = v_new_uid WHERE tester_id = v_old_user.id;
-  UPDATE public.individual_test_tasks SET app_owner_id = v_new_uid WHERE app_owner_id = v_old_user.id;
-  UPDATE public.individual_proofs SET tester_id = v_new_uid WHERE tester_id = v_old_user.id;
-  UPDATE public.individual_proofs SET app_owner_id = v_new_uid WHERE app_owner_id = v_old_user.id;
-  UPDATE public.star_transactions SET user_id = v_new_uid WHERE user_id = v_old_user.id;
-  UPDATE public.star_transactions SET counterparty_user_id = v_new_uid WHERE counterparty_user_id = v_old_user.id;
-  UPDATE public.star_transfers SET from_user_id = v_new_uid WHERE from_user_id = v_old_user.id;
-  UPDATE public.star_transfers SET to_user_id = v_new_uid WHERE to_user_id = v_old_user.id;
-  UPDATE public.user_violations SET user_id = v_new_uid WHERE user_id = v_old_user.id;
-  UPDATE public.user_violations SET beneficiary_owner_id = v_new_uid WHERE beneficiary_owner_id = v_old_user.id;
-  UPDATE public.notifications SET user_id = v_new_uid WHERE user_id = v_old_user.id;
-  UPDATE public.reviews SET reviewed_user_id = v_new_uid WHERE reviewed_user_id = v_old_user.id;
-  UPDATE public.reviews SET reviewer_id = v_new_uid WHERE reviewer_id = v_old_user.id;
+      DELETE FROM public.user_wallets WHERE user_id = v_old_id;
+    END IF;
+  END LOOP;
 
-  DELETE FROM public.users WHERE id = v_old_user.id;
-  v_migrated_ids := array_append(v_migrated_ids, v_old_user.id);
+  UPDATE public.cards SET owner_id = v_caller WHERE owner_id = ANY(v_old_ids);
 
-  RETURN jsonb_build_object('reconciled', true, 'migrated_uids', v_migrated_ids, 'new_uid', v_new_uid);
+  DELETE FROM public.individual_test_tasks t
+  WHERE (t.tester_id = ANY(v_old_ids) AND (t.app_owner_id = v_caller OR t.app_owner_id = ANY(v_old_ids)))
+     OR (t.tester_id = v_caller AND t.app_owner_id = ANY(v_old_ids));
+  DELETE FROM public.individual_test_tasks t
+  WHERE t.tester_id = ANY(v_old_ids)
+    AND EXISTS (
+      SELECT 1 FROM public.individual_test_tasks ex
+      WHERE ex.card_id = t.card_id AND ex.tester_id = v_caller
+    );
+  UPDATE public.individual_test_tasks SET tester_id = v_caller WHERE tester_id = ANY(v_old_ids);
+  UPDATE public.individual_test_tasks SET app_owner_id = v_caller WHERE app_owner_id = ANY(v_old_ids);
+
+  DELETE FROM public.individual_proofs p
+  WHERE (p.tester_id = ANY(v_old_ids) AND (p.app_owner_id = v_caller OR p.app_owner_id = ANY(v_old_ids)))
+     OR (p.tester_id = v_caller AND p.app_owner_id = ANY(v_old_ids));
+  UPDATE public.individual_proofs SET tester_id = v_caller WHERE tester_id = ANY(v_old_ids);
+  UPDATE public.individual_proofs SET app_owner_id = v_caller WHERE app_owner_id = ANY(v_old_ids);
+  UPDATE public.individual_proofs SET reviewed_by = v_caller WHERE reviewed_by = ANY(v_old_ids);
+
+  UPDATE public.star_transactions SET user_id = v_caller WHERE user_id = ANY(v_old_ids);
+  UPDATE public.star_transactions SET counterparty_user_id = v_caller WHERE counterparty_user_id = ANY(v_old_ids);
+
+  DELETE FROM public.star_transfers x
+  WHERE (x.from_user_id = ANY(v_old_ids) AND (x.to_user_id = v_caller OR x.to_user_id = ANY(v_old_ids)))
+     OR (x.from_user_id = v_caller AND x.to_user_id = ANY(v_old_ids));
+  UPDATE public.star_transfers SET from_user_id = v_caller WHERE from_user_id = ANY(v_old_ids);
+  UPDATE public.star_transfers SET to_user_id = v_caller WHERE to_user_id = ANY(v_old_ids);
+
+  UPDATE public.user_violations SET user_id = v_caller WHERE user_id = ANY(v_old_ids);
+  UPDATE public.user_violations SET beneficiary_owner_id = v_caller WHERE beneficiary_owner_id = ANY(v_old_ids);
+  UPDATE public.admin_audit_logs SET target_user_id = v_caller WHERE target_user_id = ANY(v_old_ids);
+  UPDATE public.notifications SET user_id = v_caller WHERE user_id = ANY(v_old_ids);
+  UPDATE public.reviews SET reviewed_user_id = v_caller WHERE reviewed_user_id = ANY(v_old_ids);
+  UPDATE public.reviews SET reviewer_id = v_caller WHERE reviewer_id = ANY(v_old_ids);
+
+  DELETE FROM public.users WHERE id = ANY(v_old_ids);
+
+  SELECT * INTO v_final_row FROM public.users WHERE id = v_caller;
+  RETURN to_jsonb(v_final_row);
 END;
 $$;
 
@@ -2705,44 +3011,64 @@ $$;
 -- SECTION 11: RPC Grants & Realtime Publication
 -- ============================================================================
 
+REVOKE ALL ON FUNCTION public.firebase_uid() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.firebase_uid() TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.is_app_admin() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_app_admin() TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.is_user_unfrozen_and_active(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_user_unfrozen_and_active(text) TO anon, authenticated;
+
+-- Internal helpers (must NOT be directly callable by clients)
+REVOKE ALL ON FUNCTION public.ensure_user_wallet(text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.refresh_owner_cards_balance_status(text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.evaluate_user_commitment_badges(text) FROM PUBLIC, anon, authenticated;
+
 REVOKE ALL ON FUNCTION public.get_star_system_settings() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_star_system_settings() TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.admin_update_star_system_settings(integer, integer, integer, integer, integer, integer, integer, integer, integer, jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.admin_update_star_system_settings(integer, integer, integer, integer, integer, integer, integer, integer, integer, jsonb) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_update_star_system_settings(integer, integer, integer, integer, integer, integer, integer, integer, integer, jsonb) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.publish_individual_card_atomic(text, text, text, text, text, text, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.publish_individual_card_atomic(text, text, text, text, text, text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.publish_individual_card_atomic(text, text, text, text, text, text, text) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.start_individual_test_task_atomic(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.start_individual_test_task_atomic(text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.start_individual_test_task_atomic(text) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.record_individual_task_step_atomic(uuid, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.record_individual_task_step_atomic(uuid, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.record_individual_task_step_atomic(uuid, text) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.submit_individual_proof_atomic(uuid, text, text, text, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.submit_individual_proof_atomic(uuid, text, text, text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.submit_individual_proof_atomic(uuid, text, text, text, text) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.review_individual_proof_atomic(uuid, text, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.review_individual_proof_atomic(uuid, text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.review_individual_proof_atomic(uuid, text, text) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.settle_missed_testing_days_and_grace_atomic(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.settle_missed_testing_days_and_grace_atomic(text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.settle_missed_testing_days_and_grace_atomic(text) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.get_my_individual_testing_state() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.get_my_individual_testing_state() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_my_individual_testing_state() TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.admin_get_star_dashboard_state() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.admin_get_star_dashboard_state() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_get_star_dashboard_state() TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.admin_unfreeze_user_atomic(text, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.admin_unfreeze_user_atomic(text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_unfreeze_user_atomic(text, text) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.admin_restore_card_atomic(text, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.admin_restore_card_atomic(text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_restore_card_atomic(text, text) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.admin_adjust_user_stars_atomic(text, integer, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.admin_adjust_user_stars_atomic(text, integer, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_adjust_user_stars_atomic(text, integer, text) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.delete_card_with_cascade_atomic(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.delete_card_with_cascade_atomic(text) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.reconcile_firebase_uid_by_verified_email() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reconcile_firebase_uid_by_verified_email() TO anon, authenticated;
 
 ALTER TABLE public.user_wallets REPLICA IDENTITY FULL;
 ALTER TABLE public.individual_test_tasks REPLICA IDENTITY FULL;
