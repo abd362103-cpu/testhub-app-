@@ -130,6 +130,12 @@ jobs:
                 'lang', l.lanname,
                 'secdef', p.prosecdef,
                 'config', p.proconfig,
+                'proacl', p.proacl::text,
+                'public_exec', EXISTS (
+                  SELECT 1
+                  FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+                  WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+                ),
                 'anon_exec', CASE
                   WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon')
                   THEN has_function_privilege('anon', p.oid, 'EXECUTE')
@@ -138,6 +144,11 @@ jobs:
                 'authenticated_exec', CASE
                   WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated')
                   THEN has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                  ELSE NULL
+                END,
+                'service_role_exec', CASE
+                  WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role')
+                  THEN has_function_privilege('service_role', p.oid, 'EXECUTE')
                   ELSE NULL
                 END,
                 'definition', CASE
@@ -232,6 +243,7 @@ jobs:
             'table_counts_xml', jsonb_build_object(
               'public.users', CASE WHEN to_regclass('public.users') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.users', false, true, '')::text ELSE NULL END,
               'public.cards', CASE WHEN to_regclass('public.cards') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.cards', false, true, '')::text ELSE NULL END,
+              'public.app_ui_settings', CASE WHEN to_regclass('public.app_ui_settings') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.app_ui_settings', false, true, '')::text ELSE NULL END,
               'public.test_groups', CASE WHEN to_regclass('public.test_groups') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.test_groups', false, true, '')::text ELSE NULL END,
               'public.group_members', CASE WHEN to_regclass('public.group_members') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.group_members', false, true, '')::text ELSE NULL END,
               'public.group_apps', CASE WHEN to_regclass('public.group_apps') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.group_apps', false, true, '')::text ELSE NULL END,
@@ -247,11 +259,23 @@ jobs:
               'public.user_wallets', CASE WHEN to_regclass('public.user_wallets') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.user_wallets', false, true, '')::text ELSE NULL END,
               'public.individual_test_tasks', CASE WHEN to_regclass('public.individual_test_tasks') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.individual_test_tasks', false, true, '')::text ELSE NULL END,
               'public.individual_proofs', CASE WHEN to_regclass('public.individual_proofs') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.individual_proofs', false, true, '')::text ELSE NULL END,
+              'public.individual_proof_attempts', CASE WHEN to_regclass('public.individual_proof_attempts') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.individual_proof_attempts', false, true, '')::text ELSE NULL END,
               'public.star_transactions', CASE WHEN to_regclass('public.star_transactions') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.star_transactions', false, true, '')::text ELSE NULL END,
+              'public.star_transfers', CASE WHEN to_regclass('public.star_transfers') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.star_transfers', false, true, '')::text ELSE NULL END,
+              'public.user_violations', CASE WHEN to_regclass('public.user_violations') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.user_violations', false, true, '')::text ELSE NULL END,
+              'public.admin_audit_logs', CASE WHEN to_regclass('public.admin_audit_logs') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.admin_audit_logs', false, true, '')::text ELSE NULL END,
               'backup_legacy_20261204.cards', CASE WHEN to_regclass('backup_legacy_20261204.cards') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.cards', false, true, '')::text ELSE NULL END,
               'backup_legacy_20261204.test_groups', CASE WHEN to_regclass('backup_legacy_20261204.test_groups') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.test_groups', false, true, '')::text ELSE NULL END,
               'backup_legacy_20261204.group_members', CASE WHEN to_regclass('backup_legacy_20261204.group_members') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.group_members', false, true, '')::text ELSE NULL END,
               'backup_legacy_20261204.group_apps', CASE WHEN to_regclass('backup_legacy_20261204.group_apps') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.group_apps', false, true, '')::text ELSE NULL END,
+              'backup_legacy_20261204.group_app_tasks', CASE WHEN to_regclass('backup_legacy_20261204.group_app_tasks') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.group_app_tasks', false, true, '')::text ELSE NULL END,
+              'backup_legacy_20261204.group_daily_proofs', CASE WHEN to_regclass('backup_legacy_20261204.group_daily_proofs') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.group_daily_proofs', false, true, '')::text ELSE NULL END,
+              'backup_legacy_20261204.group_daily_proof_attempts', CASE WHEN to_regclass('backup_legacy_20261204.group_daily_proof_attempts') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.group_daily_proof_attempts', false, true, '')::text ELSE NULL END,
+              'backup_legacy_20261204.group_private_messages', CASE WHEN to_regclass('backup_legacy_20261204.group_private_messages') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.group_private_messages', false, true, '')::text ELSE NULL END,
+              'backup_legacy_20261204.exchange_requests', CASE WHEN to_regclass('backup_legacy_20261204.exchange_requests') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.exchange_requests', false, true, '')::text ELSE NULL END,
+              'backup_legacy_20261204.shared_sessions', CASE WHEN to_regclass('backup_legacy_20261204.shared_sessions') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.shared_sessions', false, true, '')::text ELSE NULL END,
+              'backup_legacy_20261204.daily_proofs', CASE WHEN to_regclass('backup_legacy_20261204.daily_proofs') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.daily_proofs', false, true, '')::text ELSE NULL END,
+              'backup_legacy_20261204.app_fingerprints', CASE WHEN to_regclass('backup_legacy_20261204.app_fingerprints') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.app_fingerprints', false, true, '')::text ELSE NULL END,
               'backup_legacy_20261204.storage_objects_manifest', CASE WHEN to_regclass('backup_legacy_20261204.storage_objects_manifest') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.storage_objects_manifest', false, true, '')::text ELSE NULL END
             )
           );
@@ -373,9 +397,18 @@ jobs:
               all_constraints.add((con["table"], con["constraint"]))
 
           realtime_map = {r["table"]: r["replident"] for r in data.get("realtime_tables", [])}
-          buckets = {b["id"]: b for b in parse_xml_rows(data.get("storage_buckets_xml"))}
-          ui_settings_rows = parse_xml_rows(data.get("app_ui_settings_xml"))
-          ui_settings_keys = {r.get("setting_key") for r in ui_settings_rows if r.get("setting_key")}
+          storage_xml = data.get("storage_buckets_xml")
+          storage_buckets_readable = storage_xml is not None
+          buckets = {b["id"]: b for b in parse_xml_rows(storage_xml)}
+
+          ui_xml = data.get("app_ui_settings_xml")
+          ui_settings_rows = parse_xml_rows(ui_xml)
+          ui_settings_by_id = {}
+          for r in ui_settings_rows:
+              row_id = str(r.get("id") or "").strip()
+              if row_id:
+                  ui_settings_by_id[row_id] = r
+          ui_settings_ids = set(ui_settings_by_id.keys())
 
           counts = {k: parse_count(v) for k, v in data.get("table_counts_xml", {}).items()}
 
@@ -393,6 +426,10 @@ jobs:
 
           def func_defs(name):
               return [fn.get("definition") or "" for fn in funcs_by_name.get(name, [])]
+
+          def func_defs_available(name):
+              fns = funcs_by_name.get(name, [])
+              return bool(fns) and all(fn.get("definition") is not None for fn in fns)
 
           def any_func_def_contains(name, needle):
               return any(needle in d for d in func_defs(name))
@@ -421,6 +458,20 @@ jobs:
                   if n.startswith(f"{num_prefix}_") or n == num_prefix:
                       return True
               return False
+
+          def status_label(state):
+              if state is True:
+                  return "موجود"
+              if state is False:
+                  return "غير موجود"
+              return "غير قابل للتحقق"
+
+          def priv_label(val):
+              if val is True:
+                  return "مسموح (true)"
+              if val is False:
+                  return "ممنوع (false)"
+              return "غير قابل للتحقق"
 
           # Helper flags for supersession checks
           m015_core_applied = (
@@ -476,21 +527,21 @@ jobs:
 
           # 001
           c001 = [
-              ("الجداول الـ 7 الأساسية (users..notifications)", "pass" if all(has_table(t) for t in ["users", "cards", "exchange_requests", "shared_sessions", "daily_proofs", "reviews", "notifications"]) else ("fail" if not any(has_table(t) for t in ["users", "cards", "exchange_requests"]) else "fail")),
+              ("الجداول الـ 7 الأساسية (users..notifications)", "pass" if all(has_table(t) for t in ["users", "cards", "exchange_requests", "shared_sessions", "daily_proofs", "reviews", "notifications"]) else "fail"),
               ("الدوال الأساسية (firebase_uid, is_app_admin, is_user_active_account)", "pass" if all(has_func(f) for f in ["firebase_uid", "is_app_admin", "is_user_active_account"]) else "fail"),
-              ("دوال التبادل القديمة (accept_exchange_atomic, create_shared_session_atomic, ...)", "pass" if all(has_func(f) for f in ["accept_exchange_atomic", "create_shared_session_atomic", "append_shared_note_atomic", "exit_shared_session_atomic"]) else "fail"),
+              ("دوال التبادل القديمة (accept_exchange_atomic, create_shared_session_atomic, append_shared_note_atomic, exit_shared_session_atomic)", "pass" if all(has_func(f) for f in ["accept_exchange_atomic", "create_shared_session_atomic", "append_shared_note_atomic", "exit_shared_session_atomic"]) else "fail"),
               ("الفهارس الأساسية (idx_users_email_unique, idx_cards_owner_id, idx_notifications_user_id)", "pass" if all(i in indexes_set for i in ["idx_users_email_unique", "idx_cards_owner_id", "idx_notifications_user_id"]) else "fail"),
-              ("الحاويات الثلاث (public-assets, proofs, chat-uploads)", "pass" if all(b in buckets for b in ["public-assets", "proofs", "chat-uploads"]) else "fail"),
+              ("الحاويات الثلاث (public-assets, proofs, chat-uploads)", "unknown" if not storage_buckets_readable else ("pass" if all(b in buckets for b in ["public-assets", "proofs", "chat-uploads"]) else "fail")),
           ]
           results.append(("001", "001_testhub_core_schema_and_auth.sql", *evaluate_checks(c001)))
 
           # 002
           c002 = [
               ("عمود cards.is_group_only", "pass" if has_col("cards", "is_group_only") else "fail"),
-              ("جداول المجموعات الـ 6 (test_groups, app_fingerprints, group_*)", "pass" if all(has_table(t) for t in ["test_groups", "app_fingerprints", "group_members", "group_apps", "group_app_tasks", "group_daily_proofs"]) else "fail"),
-              ("دوال المجموعات والبصمة (compute_app_fingerprint, check_app_duplicate, get_public_active_groups, get_my_test_groups)", "pass" if all(has_func(f) for f in ["compute_app_fingerprint", "check_app_duplicate", "get_public_active_groups", "get_my_test_groups", "get_group_private_details"]) else "fail"),
-              ("المشغلات trg_test_groups_lifecycle_guard وtrg_group_app_tasks_guard", "pass" if all(has_trigger(t, tr) for t, tr in [("test_groups", "trg_test_groups_lifecycle_guard"), ("group_app_tasks", "trg_group_app_tasks_guard"), ("group_daily_proofs", "trg_group_daily_proofs_guard")]) else "fail"),
-              ("حاوية group-proofs الخاصة", "pass" if "group-proofs" in buckets else "fail"),
+              ("جداول المجموعات الـ 6 (test_groups, app_fingerprints, group_members, group_apps, group_app_tasks, group_daily_proofs)", "pass" if all(has_table(t) for t in ["test_groups", "app_fingerprints", "group_members", "group_apps", "group_app_tasks", "group_daily_proofs"]) else "fail"),
+              ("دوال المجموعات والبصمة (compute_app_fingerprint, check_app_duplicate, get_public_active_groups, get_my_test_groups, get_group_private_details)", "pass" if all(has_func(f) for f in ["compute_app_fingerprint", "check_app_duplicate", "get_public_active_groups", "get_my_test_groups", "get_group_private_details"]) else "fail"),
+              ("المشغلات trg_test_groups_lifecycle_guard وtrg_group_app_tasks_guard وtrg_group_daily_proofs_guard", "pass" if all(has_trigger(t, tr) for t, tr in [("test_groups", "trg_test_groups_lifecycle_guard"), ("group_app_tasks", "trg_group_app_tasks_guard"), ("group_daily_proofs", "trg_group_daily_proofs_guard")]) else "fail"),
+              ("حاوية group-proofs", "unknown" if not storage_buckets_readable else ("pass" if "group-proofs" in buckets else "fail")),
               ("قيد uq_group_members_group_uid", "pass" if has_constraint("group_members", "uq_group_members_group_uid") else ("superseded" if m015_core_applied else "fail")),
           ]
           results.append(("002", "002_testhub_group_system.sql", *evaluate_checks(c002)))
@@ -500,7 +551,7 @@ jobs:
               ("الفهرس الفريد uq_test_groups_single_waiting", "pass" if "uq_test_groups_single_waiting" in indexes_set else "fail"),
               ("دالة get_public_waiting_group_summary", "pass" if has_func("get_public_waiting_group_summary") else "fail"),
               ("دالة create_card_and_assign_group_atomic", "pass" if has_func("create_card_and_assign_group_atomic") else "fail"),
-              ("قفل create_waiting_test_group التلقائي", "pass" if any_func_def_contains("create_waiting_test_group", "Automatic waiting group management") else "fail"),
+              ("قفل create_waiting_test_group التلقائي (حماية مقصودة)", "unknown" if not func_defs_available("create_waiting_test_group") else ("pass" if any_func_def_contains("create_waiting_test_group", "Automatic waiting group management") else "fail")),
               ("Trigger trg_cards_enforce_fixed_15", "pass" if has_trigger("cards", "trg_cards_enforce_fixed_15") else ("superseded" if m017_core_applied else "fail")),
           ]
           results.append(("003", "003_testhub_auto_groups_capacity_15.sql", *evaluate_checks(c003)))
@@ -510,7 +561,8 @@ jobs:
               ("جداول المحاولات والرسائل (group_daily_proof_attempts, group_private_messages)", "pass" if all(has_table(t) for t in ["group_daily_proof_attempts", "group_private_messages"]) else "fail"),
               ("أعمدة group_daily_proofs الإضافية (attempts_count, current_attempt_id, day_deadline_at, credited_at, late_review_status)", "pass" if all(has_col("group_daily_proofs", c) for c in ["attempts_count", "current_attempt_id", "day_deadline_at", "credited_at", "late_review_status"]) else "fail"),
               ("دوال الإثبات والدردشة (submit_group_daily_proof_atomic, review_group_daily_proof_atomic, send_group_private_message_atomic, get_group_workspace_state, get_public_group_apps_preview)", "pass" if all(has_func(f) for f in ["submit_group_daily_proof_atomic", "review_group_daily_proof_atomic", "send_group_private_message_atomic", "get_group_workspace_state", "get_public_group_apps_preview"]) else "fail"),
-              ("خصوصية chat-uploads (public=false) ودوال الصلاحية", "pass" if (str(buckets.get("chat-uploads", {}).get("public", "")).lower() in ("false", "f") and has_func("can_read_chat_upload_object") and has_func("can_read_group_proof_object")) else "fail"),
+              ("دوال صلاحية القراءة الخاصة (can_read_chat_upload_object, can_read_group_proof_object)", "pass" if (has_func("can_read_chat_upload_object") and has_func("can_read_group_proof_object")) else "fail"),
+              ("خصوصية chat-uploads (public=false)", "unknown" if not storage_buckets_readable else ("pass" if str(buckets.get("chat-uploads", {}).get("public", "")).lower() in ("false", "f") else "fail")),
           ]
           results.append(("004", "004_testhub_group_proofs_chat.sql", *evaluate_checks(c004)))
 
@@ -518,7 +570,7 @@ jobs:
           c005 = [
               ("دوال انتظار التعديل والحذف (update_waiting_group_app_atomic, delete_waiting_group_app_atomic)", "pass" if all(has_func(f) for f in ["update_waiting_group_app_atomic", "delete_waiting_group_app_atomic"]) else "fail"),
               ("نسخة 9 وسائط من create_card_and_assign_group_atomic (p_target_group_id)", "pass" if has_func("create_card_and_assign_group_atomic", "p_target_group_id") else "fail"),
-              ("إرجاع group_id في get_public_waiting_group_summary وowner_uid في get_public_group_apps_preview", "pass" if (any_func_def_contains("get_public_waiting_group_summary", "group_id") and any_func_def_contains("get_public_group_apps_preview", "owner_uid")) else "fail"),
+              ("إرجاع group_id في get_public_waiting_group_summary وowner_uid في get_public_group_apps_preview", "unknown" if (not func_defs_available("get_public_waiting_group_summary") or not func_defs_available("get_public_group_apps_preview")) else ("pass" if (any_func_def_contains("get_public_waiting_group_summary", "group_id") and any_func_def_contains("get_public_group_apps_preview", "owner_uid")) else "fail")),
               ("عضوية group_apps في supabase_realtime", "pass" if "group_apps" in realtime_map else "fail"),
               ("Trigger trg_cards_guard_group_lifecycle", "pass" if has_trigger("cards", "trg_cards_guard_group_lifecycle") else ("superseded" if m017_core_applied else "fail")),
           ]
@@ -546,6 +598,8 @@ jobs:
               c007 = [("الدالة delete_card_with_cascade_atomic غير موجودة", "fail")]
           elif is_recorded_in_history("007"):
               c007 = [("مسجل في schema_migrations والدالة delete_card_with_cascade_atomic موجودة", "pass")]
+          elif not func_defs_available("delete_card_with_cascade_atomic"):
+              c007 = [("تعريف delete_card_with_cascade_atomic غير قابل للتحقق", "unknown")]
           elif not del_is_017:
               c007 = [("نسخة 007 الأصلية للدالة delete_card_with_cascade_atomic موجودة", "pass")]
           else:
@@ -556,23 +610,24 @@ jobs:
           grp6 = ["test_groups", "group_members", "group_apps", "group_app_tasks", "group_daily_proofs", "group_private_messages"]
           c008 = [
               ("REPLICA IDENTITY FULL على جداول المجموعات الـ 6", "pass" if all(rls_map.get(t, {}).get("replident") == "f" for t in grp6) else "fail"),
-              ("وجود updated_at في get_public_group_apps_preview وget_group_workspace_state", "pass" if (any_func_def_contains("get_public_group_apps_preview", "updated_at") and any_func_def_contains("get_group_workspace_state", "updated_at")) else "fail"),
+              ("وجود updated_at في get_public_group_apps_preview وget_group_workspace_state", "unknown" if (not func_defs_available("get_public_group_apps_preview") or not func_defs_available("get_group_workspace_state")) else ("pass" if (any_func_def_contains("get_public_group_apps_preview", "updated_at") and any_func_def_contains("get_group_workspace_state", "updated_at")) else "fail")),
               ("الجداول الـ 13 في supabase_realtime", "pass" if rt_13_ok else "fail"),
           ]
           results.append(("008", "008_testhub_realtime_and_icons_hardening.sql", *evaluate_checks(c008)))
 
-          # 009
+          # 009 (uses public.app_ui_settings.id)
+          has_ui_tbl = has_table("app_ui_settings")
           c009 = [
-              ("جدول app_ui_settings", "pass" if has_table("app_ui_settings") else "fail"),
+              ("جدول app_ui_settings مع العمود id", "pass" if (has_ui_tbl and has_col("app_ui_settings", "id") and has_col("app_ui_settings", "border_color") and has_col("app_ui_settings", "border_width")) else "fail"),
               ("سياسات app_ui_settings الثلاث", "pass" if all(has_policy("public", "app_ui_settings", p) for p in ["app_ui_settings_select_all", "app_ui_settings_insert_admin", "app_ui_settings_update_admin"]) else "fail"),
-              ("سجل group_card_frame في app_ui_settings", "pass" if "group_card_frame" in ui_settings_keys else ("fail" if has_table("app_ui_settings") else "fail")),
+              ("صف id = 'group_card_frame' في app_ui_settings", "unknown" if not has_ui_tbl else ("pass" if "group_card_frame" in ui_settings_ids else "fail")),
           ]
           results.append(("009", "009_testhub_group_frame_settings.sql", *evaluate_checks(c009)))
 
-          # 010
+          # 010 (uses public.app_ui_settings.id)
           c010 = [
-              ("أعمدة background_color وtext_color وaccent_color في app_ui_settings", "pass" if all(has_col("app_ui_settings", c) for c in ["background_color", "text_color", "accent_color"]) else "fail"),
-              ("سجل group_name_badge في app_ui_settings", "pass" if "group_name_badge" in ui_settings_keys else "fail"),
+              ("أعمدة background_color وtext_color وaccent_color في app_ui_settings", "pass" if (has_ui_tbl and all(has_col("app_ui_settings", c) for c in ["background_color", "text_color", "accent_color"])) else "fail"),
+              ("صف id = 'group_name_badge' في app_ui_settings", "unknown" if not has_ui_tbl else ("pass" if "group_name_badge" in ui_settings_ids else "fail")),
           ]
           results.append(("010", "010_testhub_group_name_badge_settings.sql", *evaluate_checks(c010)))
 
@@ -580,15 +635,15 @@ jobs:
           c011 = [
               ("search_path=public, pg_temp على is_app_admin وis_user_active_account", "pass" if (has_func_config("is_app_admin", "search_path") and has_func_config("is_user_active_account", "search_path")) else "fail"),
               ("سياسة notifications_insert_self_or_admin", "pass" if has_policy("public", "notifications", "notifications_insert_self_or_admin") else "fail"),
-              ("تحقق google_group_joined وweb_opt_in_completed داخل submit_group_daily_proof_atomic", "pass" if (any_func_def_contains("submit_group_daily_proof_atomic", "google_group_joined") and any_func_def_contains("submit_group_daily_proof_atomic", "web_opt_in_completed")) else "fail"),
+              ("تحقق google_group_joined وweb_opt_in_completed داخل submit_group_daily_proof_atomic", "unknown" if not func_defs_available("submit_group_daily_proof_atomic") else ("pass" if (any_func_def_contains("submit_group_daily_proof_atomic", "google_group_joined") and any_func_def_contains("submit_group_daily_proof_atomic", "web_opt_in_completed")) else "fail")),
           ]
           results.append(("011", "011_testhub_audit_hardening.sql", *evaluate_checks(c011)))
 
           # 012
           c012 = [
-              ("تحقق EXISTS من public.users داخل is_user_active_account", "pass" if any_func_def_contains("is_user_active_account", "FROM public.users") else "fail"),
-              ("تحقق ends_at داخل is_group_active", "superseded" if m013_core_applied else ("pass" if any_func_def_contains("is_group_active", "ends_at") else "fail")),
-              ("تحديث trg_group_daily_proofs_guard (تقييد التجاوز/الحرس)", "superseded" if m013_core_applied else ("pass" if any_func_def_contains("trg_group_daily_proofs_guard", "is_group_active") else "fail")),
+              ("تحقق EXISTS من public.users داخل is_user_active_account", "unknown" if not func_defs_available("is_user_active_account") else ("pass" if any_func_def_contains("is_user_active_account", "FROM public.users") else "fail")),
+              ("تحقق ends_at داخل is_group_active", "superseded" if m013_core_applied else ("unknown" if not func_defs_available("is_group_active") else ("pass" if any_func_def_contains("is_group_active", "ends_at") else "fail"))),
+              ("تحديث trg_group_daily_proofs_guard (تقييد التجاوز/الحرس)", "superseded" if m013_core_applied else ("unknown" if not func_defs_available("trg_group_daily_proofs_guard") else ("pass" if any_func_def_contains("trg_group_daily_proofs_guard", "is_group_active") else "fail"))),
           ]
           results.append(("012", "012_testhub_account_and_proof_guards_fix.sql", *evaluate_checks(c012)))
 
@@ -599,15 +654,16 @@ jobs:
               ("دوال is_group_active_text وis_group_before_cleanup", "pass" if (has_func("is_group_active_text") and has_func("is_group_before_cleanup")) else "fail"),
               ("سحب EXECUTE عن anon/authenticated لـ credit_expired_pending_group_proofs_atomic", "pass" if credit_revoked else "fail"),
               ("سياسة testhub_group_proofs_insert_member على storage.objects", "pass" if has_policy("storage", "objects", "testhub_group_proofs_insert_member") else "fail"),
-              ("متغير testhub.internal_proof_rpc في submit_group_daily_proof_atomic وtrg_group_daily_proofs_guard", "pass" if (any_func_def_contains("submit_group_daily_proof_atomic", "testhub.internal_proof_rpc") and any_func_def_contains("trg_group_daily_proofs_guard", "testhub.internal_proof_rpc")) else "fail"),
+              ("متغير testhub.internal_proof_rpc في submit_group_daily_proof_atomic وtrg_group_daily_proofs_guard", "unknown" if (not func_defs_available("submit_group_daily_proof_atomic") or not func_defs_available("trg_group_daily_proofs_guard")) else ("pass" if (any_func_def_contains("submit_group_daily_proof_atomic", "testhub.internal_proof_rpc") and any_func_def_contains("trg_group_daily_proofs_guard", "testhub.internal_proof_rpc")) else "fail")),
           ]
           results.append(("013", "013_testhub_proof_security_and_fail_closed_fix.sql", *evaluate_checks(c013)))
 
-          # 014
+          # 014 (uses public.app_ui_settings.id + Realtime)
           c014 = [
-              ("أعمدة is_enabled وmarquee_text وduration_seconds في app_ui_settings", "pass" if all(has_col("app_ui_settings", c) for c in ["is_enabled", "marquee_text", "duration_seconds"]) else "fail"),
+              ("أعمدة is_enabled وmarquee_text وduration_seconds في app_ui_settings", "pass" if (has_ui_tbl and all(has_col("app_ui_settings", c) for c in ["is_enabled", "marquee_text", "duration_seconds"])) else "fail"),
               ("قيود CHECK الخمسة على app_ui_settings", "pass" if all(has_constraint("app_ui_settings", k) for k in ["app_ui_settings_border_width_range_check", "app_ui_settings_marquee_text_len_check", "app_ui_settings_duration_seconds_check", "app_ui_settings_text_color_hex_check", "app_ui_settings_background_color_hex_check"]) else "fail"),
-              ("سجل announcement_marquee وعضوية app_ui_settings في supabase_realtime", "pass" if ("announcement_marquee" in ui_settings_keys and "app_ui_settings" in realtime_map) else "fail"),
+              ("صف id = 'announcement_marquee' في app_ui_settings", "unknown" if not has_ui_tbl else ("pass" if "announcement_marquee" in ui_settings_ids else "fail")),
+              ("عضوية app_ui_settings في supabase_realtime", "pass" if "app_ui_settings" in realtime_map else "fail"),
           ]
           results.append(("014", "014_testhub_announcement_marquee_settings.sql", *evaluate_checks(c014)))
 
@@ -622,23 +678,25 @@ jobs:
           # 016
           c016 = [
               ("دالتا reconcile_firebase_uid_by_verified_email وadmin_get_all_cards", "pass" if (has_func("reconcile_firebase_uid_by_verified_email") and has_func("admin_get_all_cards")) else "fail"),
-              ("إرجاع group_id في get_public_active_groups", "pass" if any_func_def_contains("get_public_active_groups", "group_id") else "fail"),
-              ("دعم testhub.internal_uid_migration في trg_group_app_tasks_guard وtrg_group_daily_proofs_guard", "pass" if (any_func_def_contains("trg_group_app_tasks_guard", "testhub.internal_uid_migration") and any_func_def_contains("trg_group_daily_proofs_guard", "testhub.internal_uid_migration")) else "fail"),
+              ("إرجاع group_id في get_public_active_groups", "unknown" if not func_defs_available("get_public_active_groups") else ("pass" if any_func_def_contains("get_public_active_groups", "group_id") else "fail")),
+              ("دعم testhub.internal_uid_migration في trg_group_app_tasks_guard وtrg_group_daily_proofs_guard", "unknown" if (not func_defs_available("trg_group_app_tasks_guard") or not func_defs_available("trg_group_daily_proofs_guard")) else ("pass" if (any_func_def_contains("trg_group_app_tasks_guard", "testhub.internal_uid_migration") and any_func_def_contains("trg_group_daily_proofs_guard", "testhub.internal_uid_migration")) else "fail")),
           ]
           results.append(("016", "016_testhub_firebase_uid_reconcile_and_admin_cards.sql", *evaluate_checks(c016)))
 
           # 017
           ind_tables = ["star_system_settings", "user_wallets", "individual_test_tasks", "individual_proofs", "individual_proof_attempts", "star_transactions", "star_transfers", "user_violations", "admin_audit_logs"]
           ind_rt7 = ["user_wallets", "individual_test_tasks", "individual_proofs", "star_transactions", "star_transfers", "user_violations", "star_system_settings"]
-          ind_rpcs = ["ensure_user_wallet", "is_user_unfrozen_and_active", "publish_individual_card_atomic", "start_individual_test_task_atomic", "record_individual_task_step_atomic", "submit_individual_proof_atomic", "review_individual_proof_atomic", "settle_missed_testing_days_and_grace_atomic", "get_my_individual_testing_state", "admin_get_star_dashboard_state", "admin_unfreeze_user_atomic", "admin_restore_card_atomic", "admin_adjust_user_stars_atomic"]
+          ind_rpcs = ["ensure_user_wallet", "is_user_unfrozen_and_active", "refresh_owner_cards_balance_status", "evaluate_user_commitment_badges", "get_star_system_settings", "admin_update_star_system_settings", "publish_individual_card_atomic", "start_individual_test_task_atomic", "record_individual_task_step_atomic", "submit_individual_proof_atomic", "review_individual_proof_atomic", "settle_missed_testing_days_and_grace_atomic", "get_my_individual_testing_state", "admin_get_star_dashboard_state", "admin_unfreeze_user_atomic", "admin_restore_card_atomic", "admin_adjust_user_stars_atomic", "delete_card_with_cascade_atomic", "reconcile_firebase_uid_by_verified_email"]
+          users_017_cols = ["is_verified_badge", "user_badges", "staff_role", "staff_permissions", "trust_score", "negative_notes_count"]
+          cards_017_cols = ["package_name", "status", "reward_stars_snapshot", "download_reward_snapshot", "daily_reward_snapshot", "insufficient_balance_since", "deleted_reason", "deleted_at", "deleted_by", "active_testers_count", "completed_testers_count", "max_daily_days", "is_group_only"]
           c017 = [
               ("امتداد pgcrypto", "pass" if "pgcrypto" in extensions else "fail"),
-              ("أعمدة الثقة والشارات الـ 6 في public.users", "pass" if all(has_col("users", c) for c in ["is_verified_badge", "user_badges", "staff_role", "staff_permissions", "trust_score", "negative_notes_count"]) else "fail"),
-              ("أعمدة نظام النجوم الفردي الـ 13 في public.cards + قيد chk_cards_individual_status", "pass" if (all(has_col("cards", c) for c in ["package_name", "status", "reward_stars_snapshot", "download_reward_snapshot", "daily_reward_snapshot", "insufficient_balance_since", "active_testers_count", "completed_testers_count", "max_daily_days"]) and has_constraint("cards", "chk_cards_individual_status")) else "fail"),
+              ("أعمدة الثقة والشارات الـ 6 في public.users", "pass" if all(has_col("users", c) for c in users_017_cols) else "fail"),
+              ("أعمدة نظام النجوم الفردي الـ 13 في public.cards + قيد chk_cards_individual_status", "pass" if (all(has_col("cards", c) for c in cards_017_cols) and has_constraint("cards", "chk_cards_individual_status")) else "fail"),
               ("الجداول الـ 9 الجديدة للنجوم والمهام الفردية", "pass" if all(has_table(t) for t in ind_tables) else "fail"),
-              ("إزالة trg_cards_enforce_fixed_15 وtrg_cards_guard_group_lifecycle", "pass" if (not has_trigger("cards", "trg_cards_enforce_fixed_15") and not has_trigger("cards", "trg_cards_guard_group_lifecycle")) else "fail"),
-              ("خصوصية حاوية proofs (public=false) وسياسات testhub_proofs_private_*", "pass" if (str(buckets.get("proofs", {}).get("public", "")).lower() in ("false", "f") and all(has_policy("storage", "objects", p) for p in ["testhub_proofs_private_select", "testhub_proofs_private_insert", "testhub_proofs_private_delete"])) else "fail"),
-              ("دوال نظام النجوم الفردي الـ 13", "pass" if all(has_func(f) for f in ind_rpcs) else "fail"),
+              ("إزالة trg_cards_enforce_fixed_15 وtrg_cards_guard_group_lifecycle وchk_cards_required_testers_range", "pass" if (not has_trigger("cards", "trg_cards_enforce_fixed_15") and not has_trigger("cards", "trg_cards_guard_group_lifecycle") and not has_constraint("cards", "chk_cards_required_testers_range")) else "fail"),
+              ("خصوصية حاوية proofs (public=false) وسياسات testhub_proofs_private_*", "unknown" if not storage_buckets_readable else ("pass" if (str(buckets.get("proofs", {}).get("public", "")).lower() in ("false", "f") and all(has_policy("storage", "objects", p) for p in ["testhub_proofs_private_select", "testhub_proofs_private_insert", "testhub_proofs_private_delete"])) else "fail")),
+              ("دوال نظام النجوم الفردي الـ 19", "pass" if all(has_func(f) for f in ind_rpcs) else "fail"),
               ("عضوية الجداول الـ 7 في supabase_realtime مع REPLICA IDENTITY FULL", "pass" if all(t in realtime_map and rls_map.get(t, {}).get("replident") == "f" for t in ind_rt7) else "fail"),
           ]
           results.append(("017", "017_testhub_individual_star_system.sql", *evaluate_checks(c017)))
@@ -647,26 +705,32 @@ jobs:
           bkp13 = ["cards", "test_groups", "group_members", "group_apps", "group_app_tasks", "group_daily_proofs", "group_daily_proof_attempts", "group_private_messages", "exchange_requests", "shared_sessions", "daily_proofs", "app_fingerprints", "storage_objects_manifest"]
           expected_bkp = [t for t in bkp13 if t == "storage_objects_manifest" or has_table(t, "public")]
           legacy_cnt_keys = ["public.test_groups", "public.group_members", "public.group_apps", "public.group_app_tasks", "public.group_daily_proofs", "public.group_daily_proof_attempts", "public.group_private_messages", "public.exchange_requests", "public.shared_sessions", "public.daily_proofs", "public.app_fingerprints"]
-          legacy_zero = all((counts.get(k) == 0) for k in legacy_cnt_keys if counts.get(k) is not None)
-          legacy_has_rows = any((counts.get(k) or 0) > 0 for k in legacy_cnt_keys)
+          present_legacy_cnts = [counts.get(k) for k in legacy_cnt_keys if counts.get(k) is not None]
+          legacy_zero = bool(present_legacy_cnts) and all(v == 0 for v in present_legacy_cnts)
+          legacy_has_rows = any(v > 0 for v in present_legacy_cnts)
           c018 = [
               ("وجود مخطط backup_legacy_20261204", "pass" if "backup_legacy_20261204" in schemas else "fail"),
-              ("جداول النسخ الاحتياطي داخل backup_legacy_20261204", "pass" if ("backup_legacy_20261204" in schemas and all(has_table(t, "backup_legacy_20261204") for t in expected_bkp)) else ("fail" if "backup_legacy_20261204" not in schemas else "fail")),
+              ("جداول النسخ الاحتياطي داخل backup_legacy_20261204", "pass" if ("backup_legacy_20261204" in schemas and all(has_table(t, "backup_legacy_20261204") for t in expected_bkp)) else "fail"),
               ("دالتا get_legacy_cleanup_preview وrestore_legacy_testhub_snapshot", "pass" if (has_func("get_legacy_cleanup_preview") and has_func("restore_legacy_testhub_snapshot")) else "fail"),
-              ("تصفير جداول المجموعات القديمة بعد النسخ الاحتياطي", "pass" if ("backup_legacy_20261204" in schemas and legacy_zero and not legacy_has_rows) else "fail"),
+              ("تصفير جداول المجموعات القديمة بعد النسخ الاحتياطي", "unknown" if not present_legacy_cnts else ("pass" if ("backup_legacy_20261204" in schemas and legacy_zero and not legacy_has_rows) else "fail")),
           ]
           results.append(("018", "018_testhub_safe_legacy_backup_and_cleanup.sql", *evaluate_checks(c018)))
 
-          # Requirement 7: Static + Live check of delete_card_with_cascade_atomic (my_app_id vs app_id)
+          # Requirement 4 (this turn): Static + Live check of delete_card_with_cascade_atomic (app_id vs my_app_id)
           m017_path = "supabase/migrations/017_testhub_individual_star_system.sql"
           m017_txt = open(m017_path, "r", encoding="utf-8").read() if os.path.exists(m017_path) else ""
           static_017_has_my_app_id = "DELETE FROM public.group_members WHERE my_app_id = p_card_id" in m017_txt
-          live_del_defs = func_defs("delete_card_with_cascade_atomic")
-          live_del_has_my_app_id = any("my_app_id" in d for d in live_del_defs)
-          live_del_has_app_id_gm = any("group_members" in d and "app_id" in d and "my_app_id" not in d for d in live_del_defs)
+          live_del_fns = funcs_by_name.get("delete_card_with_cascade_atomic", [])
+          live_del_defs = [fn.get("definition") or "" for fn in live_del_fns]
+          live_del_defs_ok = bool(live_del_fns) and all(fn.get("definition") is not None for fn in live_del_fns)
+          live_del_has_my_app_id = any(re.search(r"\bmy_app_id\b", d) for d in live_del_defs)
+          live_del_uses_gm_app_id = any(re.search(r"group_members\s+WHERE\s+[\(\s]*(?:(?:public\.)?group_members\.)?app_id\b", d, re.I) for d in live_del_defs)
+          gm_exists = has_table("group_members")
           gm_cols = sorted(cols_by_table.get(("public", "group_members"), {}).keys())
+          gm_has_app_id = "app_id" in gm_cols
+          gm_has_my_app_id = "my_app_id" in gm_cols
 
-          # Requirement 8: Static inspection of 018 DELETE commands & affected tables
+          # Static inspection of 018 DELETE commands & affected tables
           m018_path = "supabase/migrations/018_testhub_safe_legacy_backup_and_cleanup.sql"
           m018_txt = open(m018_path, "r", encoding="utf-8").read() if os.path.exists(m018_path) else ""
           m018_deletes = re.findall(r"DELETE\s+FROM\s+[\s\S]*?;", m018_txt, flags=re.IGNORECASE)
@@ -686,7 +750,7 @@ jobs:
           lines.append("")
 
           lines.append("## 2. حالة سجل الترحيلات الداخلي (`supabase_migrations.schema_migrations`)")
-          lines.append(f"- وجود الجدول: **{'نعم' if mig_info.get('table_exists') else 'لا'}**")
+          lines.append(f"- وجود الجدول: **{status_label(bool(mig_info.get('table_exists')))}**")
           if mig_info.get("columns"):
               lines.append("- الأعمدة: " + ", ".join(f"`{c['column_name']}` (`{c['data_type']}`)" for c in mig_info["columns"]))
           if mig_rows:
@@ -713,23 +777,127 @@ jobs:
               if failed:
                   notes.append("❌ غير متحقق/ناقص: " + "؛ ".join(x[0] for x in failed))
               if unknown:
-                  notes.append("❓ غير محسوم: " + "؛ ".join(x[0] for x in unknown))
+                  notes.append("❓ غير قابل للتحقق/غير محسوم: " + "؛ ".join(x[0] for x in unknown))
               in_hist = "✅" if is_recorded_in_history(num) else "—"
               lines.append(f"| `{num}` (سجل CLI: {in_hist}) | `{fname}` | **{verdict}** | {'<br>'.join(notes)} |")
           lines.append("")
 
-          lines.append("## 4. الفحص الخاص للدالة `delete_card_with_cascade_atomic` (`my_app_id` مقابل `app_id` في 017)")
-          lines.append(f"- في ملف `017_testhub_individual_star_system.sql` المحلي: مرجع `WHERE my_app_id = p_card_id` على `group_members`: **{'موجود (خلل محتمل)' if static_017_has_my_app_id else 'غير موجود'}**")
-          lines.append(f"- في القاعدة الحية — الدالة `delete_card_with_cascade_atomic`: **{'موجودة' if has_del_fn else 'غير موجودة'}** (نسخة 017: **{'نعم' if del_is_017 else 'لا'}**)")
-          if has_del_fn:
-              lines.append(f"- في تعريف الدالة الحي — يحتوي `my_app_id`: **{'نعم ⚠️' if live_del_has_my_app_id else 'لا'}** | يستخدم `app_id` على `group_members`: **{'نعم ✅' if live_del_has_app_id_gm else 'لا'}**")
-          lines.append(f"- وجود `public.group_members` حياً: **{'نعم' if has_table('group_members') else 'لا'}**" + (f" (أعمدته: {', '.join(f'`{c}`' for c in gm_cols)})" if gm_cols else ""))
+          lines.append("## 4. فحص `public.app_ui_settings` والصفوف الثلاثة (العمود `id`) وعضوية Realtime")
+          lines.append(f"- جدول `public.app_ui_settings`: **{status_label(has_ui_tbl)}**")
+          if has_ui_tbl:
+              lines.append(f"- عمود `id`: **{status_label(has_col('app_ui_settings', 'id'))}** | RLS: **{'مفعل' if rls_map.get('app_ui_settings', {}).get('rls_enabled') else 'معطل'}** | في `supabase_realtime`: **{status_label('app_ui_settings' in realtime_map)}**")
+              lines.append(f"- عدد الصفوف: `{counts.get('public.app_ui_settings', 'غير قابل للتحقق')}`")
+          lines.append("")
+          lines.append("| `id` المطلوب | الترحيل المرجعي | الحالة الحية | تفاصيل الصف |")
+          lines.append("| --- | --- | --- | --- |")
+          for ui_id, ui_mig in [("group_card_frame", "009"), ("group_name_badge", "010"), ("announcement_marquee", "014")]:
+              if not has_ui_tbl:
+                  lines.append(f"| `{ui_id}` | `{ui_mig}` | **غير قابل للتحقق** | جدول `public.app_ui_settings` غير موجود |")
+              elif ui_id in ui_settings_by_id:
+                  safe_row = {k: v for k, v in ui_settings_by_id[ui_id].items() if v is not None}
+                  lines.append(f"| `{ui_id}` | `{ui_mig}` | **موجود** | `{json.dumps(safe_row, ensure_ascii=False)}` |")
+              else:
+                  lines.append(f"| `{ui_id}` | `{ui_mig}` | **غير موجود** | غير موجود تحت العمود `id` |")
           lines.append("")
 
-          lines.append("## 5. التحليل الساكن للترحيل `018` وأوامر الحذف مقارنة بالحالة الحية (دون تنفيذ)")
-          lines.append(f"- وجود المخطط `backup_legacy_20261204` حياً: **{'نعم' if 'backup_legacy_20261204' in schemas else 'لا'}**")
-          lines.append(f"- الجداول داخل `backup_legacy_20261204` ({len(backup_tables)}): " + (", ".join(f"`{t}`" for t in sorted(backup_tables)) or "(لا يوجد)"))
-          lines.append(f"- عدد أوامر `DELETE` المكتشفة داخل ملف `018`: **{len(m018_deletes)}**")
+          lines.append("## 5. فحص صلاحيات `EXECUTE` التفصيلي للدوال الحساسة والمستخدمة في التطبيق")
+          lines.append("")
+          lines.append("| الدالة | الحالة | المعاملات | `SECURITY DEFINER` | `PUBLIC` | `anon` | `authenticated` | `service_role` | `proacl` |")
+          lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+          target_priv_funcs = [
+              "delete_card_with_cascade_atomic",
+              "reconcile_firebase_uid_by_verified_email",
+              "ensure_user_wallet",
+              "is_user_unfrozen_and_active",
+              "refresh_owner_cards_balance_status",
+              "evaluate_user_commitment_badges",
+              "create_waiting_test_group",
+              "credit_expired_pending_group_proofs_atomic",
+              "get_legacy_cleanup_preview",
+              "restore_legacy_testhub_snapshot",
+          ]
+          for fn_name in target_priv_funcs:
+              matched = funcs_by_name.get(fn_name, [])
+              if not matched:
+                  lines.append(f"| `{fn_name}` | **غير موجود** | — | — | — | — | — | — | — |")
+              else:
+                  for fn in matched:
+                      acl_str = fn.get("proacl") or "NULL (افتراضي = PUBLIC)"
+                      lines.append(
+                          f"| `{fn_name}` | **موجود** | `{fn.get('args', '')}` | {'نعم' if fn.get('secdef') else 'لا'} | "
+                          f"{priv_label(fn.get('public_exec'))} | {priv_label(fn.get('anon_exec'))} | "
+                          f"{priv_label(fn.get('authenticated_exec'))} | {priv_label(fn.get('service_role_exec'))} | `{acl_str}` |"
+                      )
+          lines.append("")
+
+          lines.append("## 6. الفحص الخاص للدالة `delete_card_with_cascade_atomic` (`app_id` مقابل `my_app_id`)")
+          lines.append(f"- ملف `017` المحلي: وجود `WHERE my_app_id = p_card_id`: **{'موجود (خلل في النص المحلي)' if static_017_has_my_app_id else 'غير موجود'}**")
+          lines.append(f"- الدالة الحية `delete_card_with_cascade_atomic`: **{status_label(has_del_fn)}** (نسخة `017`: **{'موجود' if del_is_017 else ('غير قابل للتحقق' if has_del_fn and not live_del_defs_ok else 'غير موجود')}**)")
+          lines.append(f"- جدول `public.group_members` حياً: **{status_label(gm_exists)}**" + (f" (عمود `app_id`: **{status_label(gm_has_app_id)}** | عمود `my_app_id`: **{status_label(gm_has_my_app_id)}**)" if gm_exists else ""))
+          if not has_del_fn:
+              lines.append("- فحص مرجع `app_id`/`my_app_id` في التعريف الحي: **غير قابل للتحقق (الدالة غير موجودة حياً)**")
+          elif not live_del_defs_ok:
+              lines.append("- فحص مرجع `app_id`/`my_app_id` في التعريف الحي: **غير قابل للتحقق (تعذر قراءة متن الدالة)**")
+          else:
+              lines.append(f"- استخدام `group_members.app_id` في التعريف الحي: **{status_label(live_del_uses_gm_app_id)}**")
+              lines.append(f"- وجود `my_app_id` في التعريف الحي: **{'موجود ⚠️ (خطر فشل الحذف)' if live_del_has_my_app_id else 'غير موجود'}**")
+          lines.append("")
+
+          lines.append("## 7. فحص مكونات نظام النجوم الفردي (`017`) بالكامل (عنصر بعنصر)")
+          lines.append("### أ) الجداول التسعة")
+          lines.append("| الجدول | الحالة الحية | عدد الصفوف | RLS | `REPLICA IDENTITY` | في `supabase_realtime` |")
+          lines.append("| --- | --- | --- | --- | --- | --- |")
+          for t in ind_tables:
+              ex = has_table(t)
+              cnt = counts.get(f"public.{t}")
+              ri = rls_map.get(t, {})
+              lines.append(
+                  f"| `public.{t}` | **{status_label(ex)}** | {cnt if cnt is not None else ('غير قابل للتحقق' if ex else '—')} | "
+                  f"{'مفعل' if ri.get('rls_enabled') else ('معطل' if ex else '—')} | `{ri.get('replident', '—')}` | "
+                  f"{status_label(t in realtime_map) if ex else '—'} |"
+              )
+          lines.append("")
+          lines.append("### ب) أعمدة `public.users` (6) و`public.cards` (13) وقيود/مشغلات `cards`")
+          if has_table("users"):
+              lines.append("- أعمدة `users`: " + ", ".join(f"`{c}`: **{status_label(has_col('users', c))}**" for c in users_017_cols))
+          else:
+              lines.append("- أعمدة `users`: **غير قابل للتحقق (`public.users` غير موجود)**")
+          if has_table("cards"):
+              lines.append("- أعمدة `cards`: " + ", ".join(f"`{c}`: **{status_label(has_col('cards', c))}**" for c in cards_017_cols))
+              lines.append(f"- قيد `chk_cards_individual_status`: **{status_label(has_constraint('cards', 'chk_cards_individual_status'))}**")
+              lines.append(f"- القيد القديم `chk_cards_required_testers_range`: **{status_label(has_constraint('cards', 'chk_cards_required_testers_range'))}** (يفترض إزالته في 017)")
+              lines.append(f"- المشغلات القديمة (`trg_cards_enforce_fixed_15`, `trg_cards_guard_group_lifecycle`): `trg_cards_enforce_fixed_15`=**{status_label(has_trigger('cards', 'trg_cards_enforce_fixed_15'))}**, `trg_cards_guard_group_lifecycle`=**{status_label(has_trigger('cards', 'trg_cards_guard_group_lifecycle'))}** (يفترض إزالتهما في 017)")
+              lines.append(f"- سياسات `cards` (`cards_insert_owner`, `cards_select_public_or_owner`): `cards_insert_owner`=**{status_label(has_policy('public', 'cards', 'cards_insert_owner'))}**, `cards_select_public_or_owner`=**{status_label(has_policy('public', 'cards', 'cards_select_public_or_owner'))}**")
+          else:
+              lines.append("- أعمدة وقيود `cards`: **غير قابل للتحقق (`public.cards` غير موجود)**")
+          lines.append("")
+          lines.append("### ج) دوال نظام النجوم الفردي الـ 19")
+          lines.append(", ".join(f"`{f}`: **{status_label(has_func(f))}**" for f in ind_rpcs))
+          lines.append("")
+          lines.append("### د) حالة حاوية `proofs` وسياسات التخزين")
+          if not storage_buckets_readable:
+              lines.append("- حاوية `proofs`: **غير قابل للتحقق (تعذر قراءة `storage.buckets`)**")
+          elif "proofs" not in buckets:
+              lines.append("- حاوية `proofs`: **غير موجود**")
+          else:
+              pb = buckets["proofs"]
+              lines.append(f"- حاوية `proofs`: **موجود** (`public={pb.get('public')}`, `file_size_limit={pb.get('file_size_limit')}`, `allowed_mime_types={pb.get('allowed_mime_types')}`)")
+          lines.append("- سياسات `proofs` الخاصة: " + ", ".join(f"`{p}`: **{status_label(has_policy('storage', 'objects', p))}**" for p in ["testhub_proofs_private_select", "testhub_proofs_private_insert", "testhub_proofs_private_delete"]))
+          lines.append("")
+
+          lines.append("## 8. الفحص المستقل لمخطط `backup_legacy_20261204` والترحيل `018` (قراءة فقط)")
+          lines.append(f"- وجود المخطط `backup_legacy_20261204`: **{status_label('backup_legacy_20261204' in schemas)}**")
+          lines.append(f"- دالة المعاينة `get_legacy_cleanup_preview`: **{status_label(has_func('get_legacy_cleanup_preview'))}**")
+          lines.append(f"- دالة الاستعادة `restore_legacy_testhub_snapshot`: **{status_label(has_func('restore_legacy_testhub_snapshot'))}**")
+          lines.append("")
+          lines.append("| جدول النسخ الاحتياطي في `backup_legacy_20261204` | الحالة الحية | عدد الصفوف |")
+          lines.append("| --- | --- | --- |")
+          for bt in bkp13:
+              ex = has_table(bt, "backup_legacy_20261204")
+              bcnt = counts.get(f"backup_legacy_20261204.{bt}")
+              lines.append(f"| `backup_legacy_20261204.{bt}` | **{status_label(ex)}** | {bcnt if bcnt is not None else ('غير قابل للتحقق' if ex else '—')} |")
+          lines.append("")
+          lines.append(f"- أوامر `DELETE` المكتشفة ساكنًا في ملف `018` (للقراءة فقط — غير منفذة): **{len(m018_deletes)}**")
           for idx_d, dsql in enumerate(m018_deletes, 1):
               one_line = " ".join(dsql.split())
               lines.append(f"  {idx_d}. `{one_line}`")
@@ -742,7 +910,7 @@ jobs:
               lines.append(f"| `{k}` | {cnt if cnt is not None else 'غير موجود'} |")
           lines.append("")
 
-          lines.append("## 6. بصمة القاعدة الحية الكاملة (الجداول، الدوال، المشغلات، السياسات، الفهارس، القيود، Realtime، Storage، UI)")
+          lines.append("## 9. بصمة القاعدة الحية الكاملة (الجداول، الدوال، المشغلات، السياسات، الفهارس، القيود، Realtime، Storage)")
           lines.append("")
           lines.append(f"### الجداول في `public` ({len(public_tables)}) وRLS وReplica Identity")
           lines.append("| الجدول | عدد الأعمدة | RLS | Replica Identity | في `supabase_realtime` |")
@@ -764,11 +932,14 @@ jobs:
           lines.append("")
 
           lines.append(f"### الدوال في `public` ({sum(len(v) for v in funcs_by_name.values())})")
-          lines.append("| الدالة | المعاملات | SECURITY DEFINER | `config` (`search_path`) | `anon` | `authenticated` |")
-          lines.append("| --- | --- | --- | --- | --- | --- |")
+          lines.append("| الدالة | المعاملات | SECURITY DEFINER | `config` (`search_path`) | `PUBLIC` | `anon` | `authenticated` | `service_role` |")
+          lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
           for fn in data.get("functions", []):
               cfg = ", ".join(fn.get("config") or []) or "—"
-              lines.append(f"| `{fn['name']}` | `{fn.get('args', '')}` | {'نعم' if fn.get('secdef') else 'لا'} | `{cfg}` | `{fn.get('anon_exec')}` | `{fn.get('authenticated_exec')}` |")
+              lines.append(
+                  f"| `{fn['name']}` | `{fn.get('args', '')}` | {'نعم' if fn.get('secdef') else 'لا'} | `{cfg}` | "
+                  f"`{fn.get('public_exec')}` | `{fn.get('anon_exec')}` | `{fn.get('authenticated_exec')}` | `{fn.get('service_role_exec')}` |"
+              )
           lines.append("")
 
           lines.append(f"### Triggers في `public` ({len(data.get('triggers', []))})")
@@ -792,20 +963,24 @@ jobs:
           lines.append("")
 
           lines.append("### Storage Buckets")
-          if buckets:
+          if not storage_buckets_readable:
+              lines.append("- **غير قابل للتحقق** (`storage.buckets` غير متاح)")
+          elif buckets:
               for bid, b in sorted(buckets.items()):
-                  lines.append(f"- `{bid}` (name=`{b.get('name')}`, public=`{b.get('public')}`)")
+                  lines.append(f"- `{bid}` (name=`{b.get('name')}`, public=`{b.get('public')}`, limit=`{b.get('file_size_limit')}`, mimes=`{b.get('allowed_mime_types')}`)")
           else:
-              lines.append("- (لا توجد حاويات أو جدول `storage.buckets` غير متاح)")
+              lines.append("- (لا توجد حاويات مسجلة)")
           lines.append("")
 
-          lines.append("### إعدادات `public.app_ui_settings`")
-          if ui_settings_rows:
+          lines.append("### إعدادات `public.app_ui_settings` (حسب العمود `id`)")
+          if not has_ui_tbl:
+              lines.append("- الجدول `public.app_ui_settings`: **غير موجود**")
+          elif ui_settings_rows:
               for row in ui_settings_rows:
                   safe_row = {k: v for k, v in row.items() if v is not None}
-                  lines.append(f"- `{row.get('setting_key', '?')}`: `{json.dumps(safe_row, ensure_ascii=False)}`")
+                  lines.append(f"- `id={row.get('id', '?')}`: `{json.dumps(safe_row, ensure_ascii=False)}`")
           else:
-              lines.append("- (الجدول غير موجود أو فارغ)")
+              lines.append("- الجدول موجود لكنه فارغ (0 صفوف)")
           lines.append("")
 
           report_md = "\n".join(lines)
@@ -818,7 +993,8 @@ jobs:
           print("=== Audit Summary (001-018) ===")
           for num, fname, verdict, *_ in results:
               print(f"{num} ({fname}): {verdict}")
-          print(f"delete_card_with_cascade_atomic exists={has_del_fn}, live_my_app_id={live_del_has_my_app_id}")
+          print(f"app_ui_settings_ids={sorted(ui_settings_ids)}")
+          print(f"delete_card_with_cascade_atomic exists={has_del_fn}, live_uses_app_id={live_del_uses_gm_app_id}, live_has_my_app_id={live_del_has_my_app_id}")
           print(f"backup_legacy_20261204 exists={'backup_legacy_20261204' in schemas}, schema_migrations_rows={len(mig_rows)}")
           PYAUDIT
 
