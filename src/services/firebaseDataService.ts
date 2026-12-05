@@ -12,7 +12,7 @@ import {
   reload,
   type FirebaseUser,
 } from './firebase';
-import { isSupabaseConfigured } from './supabase';
+import { isSupabaseConfigured, isIdentityConflictError } from './supabase';
 import { supabaseData } from './supabaseDataService';
 import { compressAndUploadImage, isValidPersistedImageUrl } from './imageService';
 import { UserAccount } from '../types';
@@ -83,12 +83,20 @@ export async function syncVerifiedUserToAccountsStore(
 
   const safeFbAvatar = getSafeHttpAvatar(fbUser.photoURL || undefined);
   const safeOverrideAvatar = getSafeHttpAvatar(overrideAvatar);
-  const rawFbEmail = (fbUser.email || fbUser.providerData?.[0]?.email || '').trim();
+  const rawFbEmail = (fbUser.email || fbUser.providerData?.[0]?.email || '').trim().slice(0, 254);
+  if (
+    !rawFbEmail ||
+    rawFbEmail.toLowerCase() === 'developer@testhub.local' ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawFbEmail)
+  ) {
+    throw new Error('لا يحتوي حساب Firebase على بريد إلكتروني صالح وموثق لإتمام المزامنة.');
+  }
+
   const rawOverrideName = (overrideName || '').trim();
   const rawFbDisplayName = (fbUser.displayName || '').trim();
 
   const resolvedAvatar = clampAvatarUrl(safeOverrideAvatar || safeFbAvatar || defaultAvatar);
-  const resolvedEmail = clampEmail(rawFbEmail);
+  const resolvedEmail = rawFbEmail.toLowerCase();
   const resolvedName = clampName(rawOverrideName || rawFbDisplayName || 'مطور TestHub');
 
   // Authoritative role/ban/restriction flags ALWAYS come from Supabase public.users via single read inside syncFirebaseUser
@@ -211,11 +219,18 @@ export const firebaseAuthService = {
       };
     }
 
-    const synced = await syncVerifiedUserToAccountsStore(userCredential.user, defaultAvatar);
-    return {
-      status: 'verified',
-      user: synced,
-    };
+    try {
+      const synced = await syncVerifiedUserToAccountsStore(userCredential.user, defaultAvatar);
+      return {
+        status: 'verified',
+        user: synced,
+      };
+    } catch (err) {
+      if (isIdentityConflictError(err)) {
+        await signOut(fbAuth).catch(() => {});
+      }
+      throw err;
+    }
   },
 
   async loginWithGoogle(params?: { defaultAvatar?: string }): Promise<AuthOperationResult> {
@@ -230,29 +245,54 @@ export const firebaseAuthService = {
       try {
         const cred = await signInWithPopup(fbAuth, googleProvider);
 
-        await reload(cred.user);
-        await cred.user.getIdToken(true);
-
-        if (!cred.user.emailVerified) {
-          try {
-            await sendEmailVerification(cred.user);
-          } catch (err) {
-            console.warn('Google account verification email notice:', err);
-          }
-          const unverifiedEmail = cred.user.email || cred.user.providerData?.[0]?.email || '';
-          await signOut(fbAuth);
-          return {
-            status: 'verification_required',
-            email: unverifiedEmail,
-          };
+        let userObj = cred.user;
+        try {
+          await reload(userObj);
+        } catch {
+          // Non-fatal reload warning
         }
 
-        const synced = await syncVerifiedUserToAccountsStore(cred.user, defaultAvatar);
+        if (!userObj.emailVerified) {
+          const isGoogleProvider = userObj.providerData?.some(
+            (p) => p.providerId === 'google.com'
+          );
+          if (isGoogleProvider) {
+            // Google accounts are inherently verified by Google; force token refresh to propagate claims
+            await userObj.getIdToken(true);
+            await reload(userObj).catch(() => {});
+          }
+        }
+
+        await userObj.getIdToken(true);
+
+        if (!userObj.emailVerified) {
+          const isGoogleProvider = userObj.providerData?.some(
+            (p) => p.providerId === 'google.com'
+          );
+          if (!isGoogleProvider) {
+            try {
+              await sendEmailVerification(userObj);
+            } catch (err) {
+              console.warn('Google account verification email notice:', err);
+            }
+            const unverifiedEmail = userObj.email || userObj.providerData?.[0]?.email || '';
+            await signOut(fbAuth);
+            return {
+              status: 'verification_required',
+              email: unverifiedEmail,
+            };
+          }
+        }
+
+        const synced = await syncVerifiedUserToAccountsStore(userObj, defaultAvatar);
         return {
           status: 'verified',
           user: synced,
         };
       } catch (err: any) {
+        if (isIdentityConflictError(err)) {
+          await signOut(fbAuth).catch(() => {});
+        }
         const msg = String(err?.message || '');
         if (
           msg.includes('Pending promise was never set') ||
@@ -293,8 +333,15 @@ export const firebaseAuthService = {
 
     if (targetUser.emailVerified) {
       await targetUser.getIdToken(true);
-      const synced = await syncVerifiedUserToAccountsStore(targetUser, defaultAvatar);
-      return { status: 'already_verified', user: synced };
+      try {
+        const synced = await syncVerifiedUserToAccountsStore(targetUser, defaultAvatar);
+        return { status: 'already_verified', user: synced };
+      } catch (err) {
+        if (isIdentityConflictError(err)) {
+          await signOut(fbAuth).catch(() => {});
+        }
+        throw err;
+      }
     }
 
     await sendEmailVerification(targetUser);

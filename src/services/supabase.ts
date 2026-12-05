@@ -332,6 +332,38 @@ export class CreateCardDiagnosticException extends Error {
   }
 }
 
+export class IdentityConflictError extends Error {
+  public readonly code = 'IDENTITY_EMAIL_CONFLICT';
+  public readonly email?: string;
+
+  constructor(email?: string, customMessage?: string) {
+    const cleanEmail = (email || '').trim();
+    const defaultMsg = cleanEmail
+      ? `تعارض في هوية الحساب: البريد الإلكتروني (${cleanEmail}) مسجل مسبقاً في قاعدة البيانات بمعرّف حساب (Firebase UID) مختلف. تم إيقاف المزامنة لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً؛ يرجى تسجيل الدخول بالحساب الأصلي المرتبط بهذا البريد أو التواصل مع الإدارة.`
+      : 'تعارض في هوية الحساب: هذا البريد الإلكتروني مسجل مسبقاً في قاعدة البيانات بمعرّف حساب (Firebase UID) مختلف. تم إيقاف المزامنة لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً.';
+    super(customMessage || defaultMsg);
+    this.name = 'IdentityConflictError';
+    this.email = cleanEmail || undefined;
+  }
+}
+
+export function isIdentityConflictError(error: unknown): boolean {
+  if (!error) return false;
+  if (error instanceof IdentityConflictError) return true;
+  const obj = typeof error === 'object' ? (error as Record<string, unknown>) : null;
+  const code = String(obj?.code || '').trim();
+  const msg = String(
+    (obj?.message ?? (error instanceof Error ? error.message : error)) || ''
+  ).toLowerCase();
+  const details = String(obj?.details || '').toLowerCase();
+  const combined = `${msg} ${details}`;
+  if (code === 'IDENTITY_EMAIL_CONFLICT') return true;
+  if (combined.includes('identity_email_conflict')) return true;
+  if (combined.includes('idx_users_email_unique')) return true;
+  if (code === '23505' && combined.includes('email') && combined.includes('users')) return true;
+  return false;
+}
+
 export function sanitizeDiagnosticText(input: string): string {
   return String(input || '')
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
@@ -427,6 +459,24 @@ export function classifyCreateCardError(
       'رمز المصادقة (JWT) منتهي الصلاحية أو غير صالح في Supabase.',
       'سجّل الخروج ثم أعد تسجيل الدخول لتحديث رمز الجلسة والمحاولة مجدداً.',
       code || 'JWT_INVALID'
+    );
+  }
+
+  if (isIdentityConflictError(error)) {
+    return build(
+      'identity_conflict',
+      'تعارض في هوية الحساب: البريد الإلكتروني مسجل مسبقاً بمعرّف Firebase UID مختلف في قاعدة البيانات.',
+      'سجّل الخروج وأعد تسجيل الدخول بالحساب الأصلي المرتبط بهذا البريد أو تواصل مع الإدارة لحل تعارض الهوية قبل نشر أي تطبيق.',
+      'IDENTITY_EMAIL_CONFLICT'
+    );
+  }
+
+  if (lower.includes('user profile not registered in database')) {
+    return build(
+      'auth_expired',
+      'لم تكتمل مزامنة ملف الحساب في قاعدة البيانات بعد.',
+      'سجّل الخروج ثم أعد تسجيل الدخول لإتمام مزامنة الحساب قبل نشر التطبيق.',
+      'USER_PROFILE_NOT_SYNCED'
     );
   }
 
@@ -675,6 +725,14 @@ export function formatSupabaseError(error: any, fallbackMessage: string): string
     lower.includes('accessdenied')
   ) {
     return 'تم رفض العملية وفق سياسات الأمان (RLS / Storage Policy).';
+  }
+  if (isIdentityConflictError(error)) {
+    return error instanceof IdentityConflictError
+      ? error.message
+      : 'تعارض في هوية الحساب: البريد الإلكتروني مسجل مسبقاً بمعرّف حساب (Firebase UID) مختلف. تم إيقاف العملية لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً.';
+  }
+  if (lower.includes('user profile not registered in database')) {
+    return 'تعذر إتمام العملية لأن سجل الحساب غير متزامن بعد مع قاعدة البيانات. يرجى تسجيل الخروج وإعادة الدخول.';
   }
   if (code === '23505' || lower.includes('duplicate key') || lower.includes('already exists')) {
     return 'هذا السجل موجود مسبقاً ولا يمكن تكراره.';

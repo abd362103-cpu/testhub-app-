@@ -478,6 +478,7 @@ export type CreateCardErrorCategory =
   | 'image_upload_failed'
   | 'card_creation_failed'
   | 'account_frozen'
+  | 'identity_conflict'
   | 'saved_response_lost';
 
 export interface CreateCardDiagnosticError {

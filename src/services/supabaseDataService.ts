@@ -5,6 +5,8 @@ import {
   classifyCreateCardError,
   CreateCardDiagnosticException,
   CREATE_CARD_STAGE_LABELS,
+  IdentityConflictError,
+  isIdentityConflictError,
   sanitizeDiagnosticText,
   syncSupabaseRealtimeAuth,
 } from './supabase';
@@ -475,6 +477,299 @@ export function buildSafeSelfProfileUpdatePayload(params: {
   };
 }
 
+export interface SyncUserIdentityDeps {
+  callSyncRpc: (params: {
+    name: string | null;
+    avatarUrl: string | null;
+  }) => Promise<{ data: any; error: any }>;
+  fetchUserById: (uid: string) => Promise<{ data: any; error: any }>;
+  findUserByEmail: (email: string) => Promise<any | null>;
+  updateUserById: (
+    uid: string,
+    payload: ReturnType<typeof buildSafeSelfProfileUpdatePayload>
+  ) => Promise<{ data: any; error: any }>;
+  insertUser: (row: Record<string, any>) => Promise<{ data: any; error: any }>;
+}
+
+export async function resolveAndSyncUserIdentity(
+  deps: SyncUserIdentityDeps,
+  account: UserAccount,
+  hints?: {
+    defaultAvatar?: string;
+    overrideName?: string;
+    overrideAvatar?: string;
+    fbDisplayName?: string;
+    fbPhotoUrl?: string;
+    fbEmail?: string;
+  }
+): Promise<UserAccount> {
+  const cleanUid = (account.id || '').trim();
+  if (!cleanUid) {
+    throw new Error('معرّف Firebase UID مفقود ولا يمكن مزامنة الحساب بدونه.');
+  }
+
+  if (!account.isEmailVerified) {
+    throw new Error('يجب تأكيد البريد الإلكتروني أولاً قبل مزامنة الحساب.');
+  }
+
+  const rawEmail = (hints?.fbEmail || account.email || '').trim().slice(0, 254);
+  if (
+    !rawEmail ||
+    rawEmail.toLowerCase() === 'developer@testhub.local' ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)
+  ) {
+    throw new Error('تعذر التحقق من بريد إلكتروني صالح وموثق لحساب Firebase الحالي.');
+  }
+  const normalizedEmail = rawEmail.toLowerCase();
+
+  const defaultAvatar = (hints?.defaultAvatar || DEFAULT_AVATAR_URL).slice(0, 2048);
+  const safeOverrideAvatar =
+    hints?.overrideAvatar && isValidPersistedImageUrl(hints.overrideAvatar)
+      ? hints.overrideAvatar.trim().slice(0, 2048)
+      : undefined;
+  const safeFbAvatar =
+    hints?.fbPhotoUrl && isValidPersistedImageUrl(hints.fbPhotoUrl)
+      ? hints.fbPhotoUrl.trim().slice(0, 2048)
+      : undefined;
+  const rawAccountAvatar =
+    !hints && isValidPersistedImageUrl(account.avatarUrl)
+      ? account.avatarUrl.trim().slice(0, 2048)
+      : undefined;
+
+  const rpcNameCandidate =
+    (hints?.overrideName || hints?.fbDisplayName || account.name || '').trim().slice(0, 100) || null;
+  const rawRpcAvatar = safeOverrideAvatar || safeFbAvatar || rawAccountAvatar || null;
+  const rpcAvatarCandidate =
+    rawRpcAvatar && rawRpcAvatar !== defaultAvatar ? rawRpcAvatar : null;
+
+  // 1. Primary unified server-authoritative sync RPC
+  const { data: rpcData, error: rpcErr } = await deps.callSyncRpc({
+    name: rpcNameCandidate,
+    avatarUrl: rpcAvatarCandidate,
+  });
+
+  if (!rpcErr && rpcData) {
+    const parsed = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+    if (!parsed || String(parsed.id || '') !== cleanUid) {
+      throw new IdentityConflictError(
+        normalizedEmail,
+        'تعارض في هوية الحساب: معرّف السجل المرجع من قاعدة البيانات لا يطابق معرّف Firebase UID الحالي.'
+      );
+    }
+    return mapUserRow(parsed);
+  }
+
+  if (rpcErr) {
+    if (isIdentityConflictError(rpcErr)) {
+      throw new IdentityConflictError(normalizedEmail);
+    }
+    if (!isRpcMissingError(rpcErr)) {
+      throw new Error(formatSupabaseError(rpcErr, 'فشل مزامنة بيانات الحساب في قاعدة البيانات.'));
+    }
+  }
+
+  // 2. Strict fail-closed UID-first fallback when migration 021 RPC is not yet deployed
+  const { data: existing, error: checkErr } = await deps.fetchUserById(cleanUid);
+  if (checkErr) {
+    throw new Error(formatSupabaseError(checkErr, 'تعذر التحقق من سجل الحساب في قاعدة البيانات.'));
+  }
+
+  const existingByEmail = await deps.findUserByEmail(normalizedEmail);
+  if (existingByEmail && String(existingByEmail.id || '') !== cleanUid) {
+    throw new IdentityConflictError(normalizedEmail);
+  }
+
+  const safeExistingAvatar =
+    typeof existing?.avatar_url === 'string' && isValidPersistedImageUrl(existing.avatar_url)
+      ? existing.avatar_url.trim().slice(0, 2048)
+      : undefined;
+
+  const resolvedAvatar = (
+    safeOverrideAvatar ||
+    (safeExistingAvatar && safeExistingAvatar !== defaultAvatar ? safeExistingAvatar : undefined) ||
+    safeFbAvatar ||
+    safeExistingAvatar ||
+    rawAccountAvatar ||
+    defaultAvatar
+  ).slice(0, 2048);
+
+  const candidateName = (
+    hints?.overrideName ||
+    hints?.fbDisplayName ||
+    existing?.name ||
+    account.name ||
+    'مطور TestHub'
+  ).trim();
+  const resolvedName = (candidateName || 'مطور TestHub').slice(0, 100);
+
+  const nowIso = new Date().toISOString();
+  const selfUpdatePayload = buildSafeSelfProfileUpdatePayload({
+    email: normalizedEmail,
+    name: resolvedName,
+    avatarUrl: resolvedAvatar,
+    isEmailVerified: true,
+    nowIso,
+  });
+
+  if (existing) {
+    if (String(existing.id || '') !== cleanUid) {
+      throw new IdentityConflictError(normalizedEmail);
+    }
+    const unchanged =
+      (existing.email ?? '').toLowerCase() === selfUpdatePayload.email &&
+      (existing.name ?? 'مطور TestHub') === selfUpdatePayload.name &&
+      (existing.avatar_url ?? '') === selfUpdatePayload.avatar_url &&
+      Boolean(existing.is_email_verified ?? false) === selfUpdatePayload.is_email_verified;
+
+    if (unchanged) {
+      return mapUserRow(existing);
+    }
+
+    const { data: updatedRow, error: updErr } = await deps.updateUserById(
+      cleanUid,
+      selfUpdatePayload
+    );
+    if (isIdentityConflictError(updErr)) {
+      throw new IdentityConflictError(normalizedEmail);
+    }
+    if (updErr || !updatedRow) {
+      throw new Error(formatSupabaseError(updErr, 'فشل تحديث بيانات الحساب في قاعدة البيانات.'));
+    }
+    if (String(updatedRow.id || '') !== cleanUid) {
+      throw new IdentityConflictError(normalizedEmail);
+    }
+    return mapUserRow(updatedRow);
+  }
+
+  const { data: insertedRow, error: insErr } = await deps.insertUser({
+    id: cleanUid,
+    ...selfUpdatePayload,
+    is_admin: false,
+    is_banned: false,
+    is_restricted: false,
+    is_verified_badge: false,
+    user_badges: [],
+    staff_role: 'user',
+    staff_permissions: {},
+    created_at: account.createdAt || nowIso,
+  });
+
+  if (!insErr && insertedRow) {
+    if (String(insertedRow.id || '') !== cleanUid) {
+      throw new IdentityConflictError(normalizedEmail);
+    }
+    return mapUserRow(insertedRow);
+  }
+
+  if (isIdentityConflictError(insErr)) {
+    throw new IdentityConflictError(normalizedEmail);
+  }
+
+  if (insErr?.code === '23505') {
+    const { data: conflictSameUid } = await deps.fetchUserById(cleanUid);
+    if (conflictSameUid && String(conflictSameUid.id || '') === cleanUid) {
+      return mapUserRow(conflictSameUid);
+    }
+    throw new IdentityConflictError(normalizedEmail);
+  }
+
+  throw new Error(formatSupabaseError(insErr, 'فشل إنشاء حساب المستخدم في قاعدة البيانات.'));
+}
+
+export interface PublishIndividualCardDeps {
+  assertAuthenticatedSession: (action: string) => void;
+  isEmailVerified: () => boolean;
+  callPublishRpc: (args: {
+    p_card_id: string;
+    p_app_icon_url: string;
+    p_app_name: string;
+    p_group_url: string;
+    p_web_opt_in_url: string;
+    p_download_url: string;
+    p_package_name: string | null;
+  }) => Promise<{ data: any; error: any }>;
+  onCardPublished?: (card: TestCard) => void;
+}
+
+export async function publishIndividualCardWithDeps(
+  deps: PublishIndividualCardDeps,
+  params: {
+    cardId?: string;
+    appIcon: string;
+    appName: string;
+    groupUrl: string;
+    webOptInUrl: string;
+    downloadUrl: string;
+    onStageChange?: (stage: CreateCardStage) => void;
+  }
+): Promise<PublishIndividualCardResult> {
+  const startMs = Date.now();
+  try {
+    deps.assertAuthenticatedSession('نشر تطبيق جديد');
+    if (!deps.isEmailVerified()) {
+      throw new Error('يجب تأكيد البريد الإلكتروني أولاً قبل نشر التطبيق.');
+    }
+  } catch (authErr) {
+    throw new CreateCardDiagnosticException(
+      classifyCreateCardError(authErr, { stage: 'validation', durationMs: Date.now() - startMs })
+    );
+  }
+
+  const rawIcon = String(params.appIcon || '').trim();
+  if (!rawIcon || rawIcon.startsWith('data:') || rawIcon.startsWith('blob:')) {
+    throw new CreateCardDiagnosticException(
+      classifyCreateCardError(
+        new Error('أيقونة التطبيق يجب أن تكون رابط HTTPS مرفوعاً في Supabase Storage.'),
+        { stage: 'image_upload', durationMs: Date.now() - startMs }
+      )
+    );
+  }
+
+  const validatedIcon = assertSafePersistedImageUrl(rawIcon, 'أيقونة التطبيق') || '';
+  const cardId =
+    (params.cardId || '').trim() ||
+    `card_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const pkgName =
+    extractPackageNameFromAppUrls(params.downloadUrl, params.webOptInUrl) || null;
+
+  params.onStageChange?.('card_publish');
+  const publishStart = Date.now();
+
+  const { data, error } = await deps.callPublishRpc({
+    p_card_id: cardId,
+    p_app_icon_url: validatedIcon,
+    p_app_name: params.appName.trim(),
+    p_group_url: params.groupUrl.trim(),
+    p_web_opt_in_url: params.webOptInUrl.trim(),
+    p_download_url: params.downloadUrl.trim(),
+    p_package_name: pkgName,
+  });
+
+  if (error || !data) {
+    throw new CreateCardDiagnosticException(
+      classifyCreateCardError(
+        error || new Error('لم يُرجع الخادم بيانات البطاقة المنشورة.'),
+        { stage: 'card_publish', durationMs: Date.now() - publishStart }
+      )
+    );
+  }
+
+  params.onStageChange?.('wallet_bonus');
+
+  const payload: any = Array.isArray(data) ? data[0] : data;
+  const card = mapCardRow(payload.card);
+  const wallet = mapWalletRow(payload.wallet);
+  const bonusAwarded = Number(payload.bonus_awarded ?? 0);
+
+  deps.onCardPublished?.(card);
+
+  return {
+    card,
+    wallet,
+    bonusAwarded,
+  };
+}
+
 function mapReviewRow(row: any): UserReview {
   const ratingNum = typeof row.rating === 'number' ? row.rating : 5;
   return {
@@ -797,7 +1092,7 @@ export class SupabaseDataService {
   }
 
   // ==========================================================================
-  // Users & Firebase UID Reconciliation
+  // Users & Strict Firebase UID Identity Synchronization
   // ==========================================================================
 
   public async syncFirebaseUser(
@@ -834,10 +1129,18 @@ export class SupabaseDataService {
           return await this.performSyncFirebaseUser(account, hints);
         } catch (err) {
           lastError = err;
-          if (!isTransientNetworkError(err) || attempt === retryDelaysMs.length - 1) {
+          if (
+            isIdentityConflictError(err) ||
+            !isTransientNetworkError(err) ||
+            attempt === retryDelaysMs.length - 1
+          ) {
             throw err;
           }
         }
+      }
+
+      if (isIdentityConflictError(lastError)) {
+        throw lastError;
       }
 
       throw lastError instanceof Error
@@ -882,193 +1185,27 @@ export class SupabaseDataService {
       fbEmail?: string;
     }
   ): Promise<UserAccount> {
-    let reconciledRow: any | null = null;
-    const candidateEmailForLookup = (hints?.fbEmail || account.email || '').trim();
-    if (
-      account.isEmailVerified &&
-      candidateEmailForLookup &&
-      candidateEmailForLookup.toLowerCase() !== 'developer@testhub.local'
-    ) {
-      try {
-        const { data: rpcUser, error: reconcileErr } = await supabase.rpc(
-          'reconcile_firebase_uid_by_verified_email'
-        );
-        if (!reconcileErr && rpcUser) {
-          const parsed = Array.isArray(rpcUser) ? rpcUser[0] : rpcUser;
-          if (parsed && String(parsed.id || '') === account.id) {
-            reconciledRow = parsed;
-          }
-        } else if (reconcileErr && !isRpcMissingError(reconcileErr)) {
-          console.warn(
-            '[SupabaseDataService] reconcile_firebase_uid_by_verified_email warning:',
-            reconcileErr.message
-          );
-        }
-      } catch (reconcileEx) {
-        console.warn('[SupabaseDataService] UID reconciliation exception:', reconcileEx);
-      }
-    }
+    const synced = await resolveAndSyncUserIdentity(
+      {
+        callSyncRpc: async (params) =>
+          supabase.rpc('sync_verified_user_profile_atomic', {
+            p_name: params.name,
+            p_avatar_url: params.avatarUrl,
+          }),
+        fetchUserById: async (uid) =>
+          supabase.from('users').select('*').eq('id', uid).maybeSingle(),
+        findUserByEmail: (email) => this.findUserRowByEmail(email),
+        updateUserById: async (uid, payload) =>
+          supabase.from('users').update(payload).eq('id', uid).select('*').single(),
+        insertUser: async (row) =>
+          supabase.from('users').insert(row).select('*').single(),
+      },
+      account,
+      hints
+    );
 
-    let existing = reconciledRow;
-    if (!existing) {
-      const { data: fetchedExisting, error: checkErr } = await supabase
-        .from('users')
-        .select('*')
-        .eq('id', account.id)
-        .maybeSingle();
-
-      if (checkErr) {
-        throw new Error(formatSupabaseError(checkErr, 'تعذر التحقق من سجل الحساب في قاعدة البيانات.'));
-      }
-      existing = fetchedExisting;
-    }
-
-    const existingByEmail = !existing
-      ? await this.findUserRowByEmail(candidateEmailForLookup)
-      : null;
-
-    const resolveSyncValues = (row: any | null) => {
-      const safeExistingAvatar =
-        typeof row?.avatar_url === 'string' && isValidPersistedImageUrl(row.avatar_url)
-          ? row.avatar_url.trim().slice(0, 2048)
-          : undefined;
-
-      let resolvedAvatar: string;
-      let resolvedEmail: string;
-      let resolvedName: string;
-
-      if (hints) {
-        const defaultAvatar = (hints.defaultAvatar || DEFAULT_AVATAR_URL).slice(0, 2048);
-        const safeOverrideAvatar =
-          hints.overrideAvatar && isValidPersistedImageUrl(hints.overrideAvatar)
-            ? hints.overrideAvatar.trim().slice(0, 2048)
-            : undefined;
-        const safeFbAvatar =
-          hints.fbPhotoUrl && isValidPersistedImageUrl(hints.fbPhotoUrl)
-            ? hints.fbPhotoUrl.trim().slice(0, 2048)
-            : undefined;
-
-        resolvedAvatar = (
-          safeOverrideAvatar ||
-          (safeExistingAvatar && safeExistingAvatar !== defaultAvatar ? safeExistingAvatar : undefined) ||
-          safeFbAvatar ||
-          safeExistingAvatar ||
-          defaultAvatar
-        ).slice(0, 2048);
-
-        const candidateEmail = (hints.fbEmail || row?.email || account.email || '').trim().slice(0, 254);
-        resolvedEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidateEmail)
-          ? candidateEmail
-          : 'developer@testhub.local';
-
-        const candidateName = (
-          hints.overrideName ||
-          hints.fbDisplayName ||
-          row?.name ||
-          account.name ||
-          'مطور TestHub'
-        ).trim();
-        resolvedName = (candidateName || 'مطور TestHub').slice(0, 100);
-      } else {
-        resolvedAvatar = isValidPersistedImageUrl(account.avatarUrl)
-          ? account.avatarUrl.trim().slice(0, 2048)
-          : DEFAULT_AVATAR_URL;
-        resolvedEmail = account.email;
-        resolvedName = account.name || 'مطور TestHub';
-      }
-
-      return {
-        resolvedAvatar,
-        resolvedEmail,
-        resolvedName,
-        isEmailVerified: Boolean(account.isEmailVerified),
-      };
-    };
-
-    const rowMatchesPayload = (
-      row: any,
-      payload: ReturnType<typeof buildSafeSelfProfileUpdatePayload>
-    ): boolean =>
-      (row.email ?? '') === payload.email &&
-      (row.name ?? 'مطور TestHub') === payload.name &&
-      (row.avatar_url ?? '') === payload.avatar_url &&
-      Boolean(row.is_email_verified ?? false) === payload.is_email_verified;
-
-    const finalizeUser = (dbRow: any, existingRow: any | null, forceUid?: string): UserAccount => {
-      const authoritativeUser = mapUserRow(dbRow);
-      if (forceUid) {
-        authoritativeUser.id = forceUid;
-      }
-      if (existingRow && Boolean(existingRow.is_admin ?? existingRow.isAdmin ?? false) && !authoritativeUser.isAdmin) {
-        authoritativeUser.isAdmin = true;
-      }
-      this.upsertUserCache(authoritativeUser);
-      return authoritativeUser;
-    };
-
-    const nowIso = new Date().toISOString();
-    const resolved = resolveSyncValues(existing ?? existingByEmail);
-    const selfUpdatePayload = buildSafeSelfProfileUpdatePayload({
-      email: resolved.resolvedEmail,
-      name: resolved.resolvedName,
-      avatarUrl: resolved.resolvedAvatar,
-      isEmailVerified: resolved.isEmailVerified,
-      nowIso,
-    });
-
-    if (existing) {
-      if (rowMatchesPayload(existing, selfUpdatePayload)) {
-        return finalizeUser(existing, existing);
-      }
-
-      const { data: updatedRow, error: updErr } = await supabase
-        .from('users')
-        .update(selfUpdatePayload)
-        .eq('id', account.id)
-        .select('*')
-        .single();
-
-      if (updErr || !updatedRow) {
-        throw new Error(formatSupabaseError(updErr, 'فشل تحديث بيانات الحساب في قاعدة البيانات.'));
-      }
-
-      return finalizeUser(updatedRow, existing);
-    }
-
-    if (existingByEmail) {
-      return finalizeUser(existingByEmail, existingByEmail, account.id);
-    }
-
-    const { data: insertedRow, error: insErr } = await supabase
-      .from('users')
-      .insert({
-        id: account.id,
-        ...selfUpdatePayload,
-        is_admin: false,
-        is_banned: false,
-        is_restricted: false,
-        created_at: account.createdAt || nowIso,
-      })
-      .select('*')
-      .single();
-
-    if (!insErr && insertedRow) {
-      return finalizeUser(insertedRow, null);
-    }
-
-    if (insErr?.code === '23505') {
-      const { data: conflictRow } = await supabase
-        .from('users')
-        .select('*')
-        .eq('id', account.id)
-        .maybeSingle();
-
-      if (conflictRow) {
-        return finalizeUser(conflictRow, conflictRow);
-      }
-    }
-
-    throw new Error(formatSupabaseError(insErr, 'فشل إنشاء حساب المستخدم في قاعدة البيانات.'));
+    this.upsertUserCache(synced);
+    return synced;
   }
 
   public async getUserProfile(userId: string): Promise<UserAccount | null> {
@@ -1142,7 +1279,8 @@ export class SupabaseDataService {
           .eq('id', userId)
           .maybeSingle();
         if (!active || error || !data) return;
-        const mapped = { ...mapUserRow(data), id: userId };
+        if (String(data.id || '') !== userId) return;
+        const mapped = mapUserRow(data);
         this.upsertUserCache(mapped);
         callback(mapped);
       } catch {
@@ -1411,6 +1549,9 @@ export class SupabaseDataService {
         .single();
 
       if (updErr || !updatedRow) {
+        if (isIdentityConflictError(updErr)) {
+          throw new IdentityConflictError(resolvedEmail);
+        }
         throw new Error(formatSupabaseError(updErr, 'فشل حفظ تعديلات الملف الشخصي في قاعدة البيانات.'));
       }
 
@@ -1420,14 +1561,21 @@ export class SupabaseDataService {
       }
       this.upsertUserCache(synced);
     } else {
-      synced = await this.performSyncFirebaseUser({
-        id: userId,
-        email: resolvedEmail,
-        name,
-        avatarUrl: validatedAvatar,
-        isEmailVerified: resolvedVerified,
-        createdAt: cached?.createdAt ?? new Date().toISOString(),
-      });
+      synced = await this.syncFirebaseUser(
+        {
+          id: userId,
+          email: resolvedEmail,
+          name,
+          avatarUrl: validatedAvatar,
+          isEmailVerified: resolvedVerified,
+          createdAt: cached?.createdAt ?? new Date().toISOString(),
+        },
+        {
+          overrideName: name,
+          overrideAvatar: validatedAvatar,
+          fbEmail: resolvedEmail,
+        }
+      );
     }
 
     const { error: cardOwnerErr } = await supabase
@@ -1567,68 +1715,16 @@ export class SupabaseDataService {
       onStageChange?: (stage: CreateCardStage) => void;
     }
   ): Promise<PublishIndividualCardResult> {
-    const startMs = Date.now();
-    try {
-      this.assertAuthenticatedSession('نشر تطبيق جديد');
-    } catch (authErr) {
-      throw new CreateCardDiagnosticException(
-        classifyCreateCardError(authErr, { stage: 'validation', durationMs: Date.now() - startMs })
-      );
-    }
-
-    const rawIcon = String(params.appIcon || '').trim();
-    if (!rawIcon || rawIcon.startsWith('data:') || rawIcon.startsWith('blob:')) {
-      throw new CreateCardDiagnosticException(
-        classifyCreateCardError(
-          new Error('أيقونة التطبيق يجب أن تكون رابط HTTPS مرفوعاً في Supabase Storage.'),
-          { stage: 'image_upload', durationMs: Date.now() - startMs }
-        )
-      );
-    }
-
-    const validatedIcon = assertSafePersistedImageUrl(rawIcon, 'أيقونة التطبيق') || '';
-    const cardId =
-      (params.cardId || '').trim() ||
-      `card_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const pkgName =
-      extractPackageNameFromAppUrls(params.downloadUrl, params.webOptInUrl) || null;
-
-    params.onStageChange?.('card_publish');
-    const publishStart = Date.now();
-
-    const { data, error } = await supabase.rpc('publish_individual_card_atomic', {
-      p_card_id: cardId,
-      p_app_icon_url: validatedIcon,
-      p_app_name: params.appName.trim(),
-      p_group_url: params.groupUrl.trim(),
-      p_web_opt_in_url: params.webOptInUrl.trim(),
-      p_download_url: params.downloadUrl.trim(),
-      p_package_name: pkgName,
-    });
-
-    if (error || !data) {
-      throw new CreateCardDiagnosticException(
-        classifyCreateCardError(
-          error || new Error('لم يُرجع الخادم بيانات البطاقة المنشورة.'),
-          { stage: 'card_publish', durationMs: Date.now() - publishStart }
-        )
-      );
-    }
-
-    params.onStageChange?.('wallet_bonus');
-
-    const payload: any = Array.isArray(data) ? data[0] : data;
-    const card = mapCardRow(payload.card);
-    const wallet = mapWalletRow(payload.wallet);
-    const bonusAwarded = Number(payload.bonus_awarded ?? 0);
-
-    this.upsertCardCache(card);
-
-    return {
-      card,
-      wallet,
-      bonusAwarded,
-    };
+    return publishIndividualCardWithDeps(
+      {
+        assertAuthenticatedSession: (action) => this.assertAuthenticatedSession(action),
+        isEmailVerified: () => Boolean(auth?.currentUser?.emailVerified),
+        callPublishRpc: async (args) =>
+          supabase.rpc('publish_individual_card_atomic', args),
+        onCardPublished: (card) => this.upsertCardCache(card),
+      },
+      params
+    );
   }
 
   public async updateCard(cardId: string, partial: Partial<TestCard>): Promise<void> {
