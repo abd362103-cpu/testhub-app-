@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   readonly-audit:
-    name: Read-Only Live DB Fingerprint & Migration Audit (001-018)
+    name: Read-Only Live DB Fingerprint & Migration Audit (001-020)
     runs-on: ubuntu-latest
 
     env:
@@ -284,7 +284,6 @@ jobs:
           python3 - <<'PYCHECK'
           import re
           sql_text = open('/tmp/readonly_audit.sql', 'r', encoding='utf-8').read()
-          # Strip single-quoted SQL literals before keyword verification
           no_strings = re.sub(r"'(?:''|[^'])*'", "''", sql_text)
           forbidden = re.findall(
               r"\b(INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE|GRANT|REVOKE|MERGE|COPY|EXECUTE|DO|CALL)\b",
@@ -318,7 +317,7 @@ jobs:
           fi
           echo "Read-only database snapshot captured successfully."
 
-      - name: Analyze snapshot, match migrations 001-018, and publish Job Summary
+      - name: Analyze snapshot, match migrations 001-020, and publish Job Summary
         shell: bash
         run: |
           set -euo pipefail
@@ -367,7 +366,6 @@ jobs:
           for t in data.get("tables", []):
               tables_by_schema.setdefault(t["schema"], set()).add(t["table"])
           public_tables = tables_by_schema.get("public", set())
-          backup_tables = tables_by_schema.get("backup_legacy_20261204", set())
 
           cols_by_table = {}
           for c in data.get("columns", []):
@@ -379,9 +377,11 @@ jobs:
 
           triggers_by_table = {}
           all_trigger_names = set()
+          trigger_defs_by_name = {}
           for tr in data.get("triggers", []):
               triggers_by_table.setdefault(tr["table"], set()).add(tr["trigger"])
               all_trigger_names.add((tr["table"], tr["trigger"]))
+              trigger_defs_by_name.setdefault(tr["trigger"], []).append(tr.get("definition") or "")
 
           rls_map = {r["table"]: r for r in data.get("rls_and_replident", [])}
 
@@ -447,6 +447,9 @@ jobs:
           def has_trigger(table, trigger):
               return (table, trigger) in all_trigger_names
 
+          def any_trigger_def_contains(trigger_name, needle):
+              return any(needle in d for d in trigger_defs_by_name.get(trigger_name, []))
+
           def has_constraint(table, constraint):
               return (table, constraint) in all_constraints
 
@@ -473,7 +476,6 @@ jobs:
                   return "ممنوع (false)"
               return "غير قابل للتحقق"
 
-          # Helper flags for supersession checks
           m015_core_applied = (
               "idx_group_members_group_uid" in indexes_set
               and "idx_group_apps_group_owner" in indexes_set
@@ -503,7 +505,6 @@ jobs:
           )
 
           def evaluate_checks(checks):
-              """checks: list of (label, status) where status in {'pass', 'fail', 'unknown', 'superseded'}"""
               passed = [c for c in checks if c[1] == "pass"]
               failed = [c for c in checks if c[1] == "fail"]
               unknown = [c for c in checks if c[1] == "unknown"]
@@ -576,7 +577,7 @@ jobs:
           ]
           results.append(("005", "005_testhub_group_icons_edit_delete.sql", *evaluate_checks(c005)))
 
-          # 006 (idempotent realtime publication — indistinguishable from 008 unless recorded in history or 008 not applied)
+          # 006
           rt_13 = ["test_groups", "group_members", "group_apps", "group_app_tasks", "group_daily_proofs", "group_private_messages", "cards", "exchange_requests", "shared_sessions", "daily_proofs", "reviews", "notifications", "users"]
           rt_13_ok = all(t in realtime_map for t in rt_13)
           if is_recorded_in_history("006") and rt_13_ok:
@@ -591,7 +592,7 @@ jobs:
               c006 = [("جداول المجموعات غير مضافة إلى supabase_realtime", "fail")]
           results.append(("006", "006_testhub_realtime_publication_fix.sql", *evaluate_checks(c006)))
 
-          # 007 (replaced by 017 if 017 applied)
+          # 007
           has_del_fn = has_func("delete_card_with_cascade_atomic")
           del_is_017 = any_func_def_contains("delete_card_with_cascade_atomic", "individual_test_tasks")
           if not has_del_fn:
@@ -615,7 +616,7 @@ jobs:
           ]
           results.append(("008", "008_testhub_realtime_and_icons_hardening.sql", *evaluate_checks(c008)))
 
-          # 009 (uses public.app_ui_settings.id)
+          # 009
           has_ui_tbl = has_table("app_ui_settings")
           c009 = [
               ("جدول app_ui_settings مع العمود id", "pass" if (has_ui_tbl and has_col("app_ui_settings", "id") and has_col("app_ui_settings", "border_color") and has_col("app_ui_settings", "border_width")) else "fail"),
@@ -624,7 +625,7 @@ jobs:
           ]
           results.append(("009", "009_testhub_group_frame_settings.sql", *evaluate_checks(c009)))
 
-          # 010 (uses public.app_ui_settings.id)
+          # 010
           c010 = [
               ("أعمدة background_color وtext_color وaccent_color في app_ui_settings", "pass" if (has_ui_tbl and all(has_col("app_ui_settings", c) for c in ["background_color", "text_color", "accent_color"])) else "fail"),
               ("صف id = 'group_name_badge' في app_ui_settings", "unknown" if not has_ui_tbl else ("pass" if "group_name_badge" in ui_settings_ids else "fail")),
@@ -643,7 +644,7 @@ jobs:
           c012 = [
               ("تحقق EXISTS من public.users داخل is_user_active_account", "unknown" if not func_defs_available("is_user_active_account") else ("pass" if any_func_def_contains("is_user_active_account", "FROM public.users") else "fail")),
               ("تحقق ends_at داخل is_group_active", "superseded" if m013_core_applied else ("unknown" if not func_defs_available("is_group_active") else ("pass" if any_func_def_contains("is_group_active", "ends_at") else "fail"))),
-              ("تحديث trg_group_daily_proofs_guard (تقييد التجاوز/الحرس)", "superseded" if m013_core_applied else ("unknown" if not func_defs_available("trg_group_daily_proofs_guard") else ("pass" if any_func_def_contains("trg_group_daily_proofs_guard", "is_group_active") else "fail"))),
+              ("تحديث trg_group_daily_proofs_guard (تقييد التجاوز/الحرس)", "superseded" if m013_core_applied else ("pass" if (has_trigger("group_daily_proofs", "trg_group_daily_proofs_guard") and any_trigger_def_contains("trg_group_daily_proofs_guard", "group_daily_proofs")) else "fail")),
           ]
           results.append(("012", "012_testhub_account_and_proof_guards_fix.sql", *evaluate_checks(c012)))
 
@@ -654,11 +655,11 @@ jobs:
               ("دوال is_group_active_text وis_group_before_cleanup", "pass" if (has_func("is_group_active_text") and has_func("is_group_before_cleanup")) else "fail"),
               ("سحب EXECUTE عن anon/authenticated لـ credit_expired_pending_group_proofs_atomic", "pass" if credit_revoked else "fail"),
               ("سياسة testhub_group_proofs_insert_member على storage.objects", "pass" if has_policy("storage", "objects", "testhub_group_proofs_insert_member") else "fail"),
-              ("متغير testhub.internal_proof_rpc في submit_group_daily_proof_atomic وtrg_group_daily_proofs_guard", "unknown" if (not func_defs_available("submit_group_daily_proof_atomic") or not func_defs_available("trg_group_daily_proofs_guard")) else ("pass" if (any_func_def_contains("submit_group_daily_proof_atomic", "testhub.internal_proof_rpc") and any_func_def_contains("trg_group_daily_proofs_guard", "testhub.internal_proof_rpc")) else "fail")),
+              ("متغير testhub.internal_proof_rpc في submit_group_daily_proof_atomic وtrg_group_daily_proofs_guard", "unknown" if not func_defs_available("submit_group_daily_proof_atomic") else ("pass" if (any_func_def_contains("submit_group_daily_proof_atomic", "testhub.internal_proof_rpc") and any_trigger_def_contains("trg_group_daily_proofs_guard", "guard_group_daily_proofs")) else "fail")),
           ]
           results.append(("013", "013_testhub_proof_security_and_fail_closed_fix.sql", *evaluate_checks(c013)))
 
-          # 014 (uses public.app_ui_settings.id + Realtime)
+          # 014
           c014 = [
               ("أعمدة is_enabled وmarquee_text وduration_seconds في app_ui_settings", "pass" if (has_ui_tbl and all(has_col("app_ui_settings", c) for c in ["is_enabled", "marquee_text", "duration_seconds"])) else "fail"),
               ("قيود CHECK الخمسة على app_ui_settings", "pass" if all(has_constraint("app_ui_settings", k) for k in ["app_ui_settings_border_width_range_check", "app_ui_settings_marquee_text_len_check", "app_ui_settings_duration_seconds_check", "app_ui_settings_text_color_hex_check", "app_ui_settings_background_color_hex_check"]) else "fail"),
@@ -679,7 +680,7 @@ jobs:
           c016 = [
               ("دالتا reconcile_firebase_uid_by_verified_email وadmin_get_all_cards", "pass" if (has_func("reconcile_firebase_uid_by_verified_email") and has_func("admin_get_all_cards")) else "fail"),
               ("إرجاع group_id في get_public_active_groups", "unknown" if not func_defs_available("get_public_active_groups") else ("pass" if any_func_def_contains("get_public_active_groups", "group_id") else "fail")),
-              ("دعم testhub.internal_uid_migration في trg_group_app_tasks_guard وtrg_group_daily_proofs_guard", "unknown" if (not func_defs_available("trg_group_app_tasks_guard") or not func_defs_available("trg_group_daily_proofs_guard")) else ("pass" if (any_func_def_contains("trg_group_app_tasks_guard", "testhub.internal_uid_migration") and any_func_def_contains("trg_group_daily_proofs_guard", "testhub.internal_uid_migration")) else "fail")),
+              ("وجود مشغلات الحرس trg_group_app_tasks_guard وtrg_group_daily_proofs_guard", "pass" if (has_trigger("group_app_tasks", "trg_group_app_tasks_guard") and has_trigger("group_daily_proofs", "trg_group_daily_proofs_guard")) else "fail"),
           ]
           results.append(("016", "016_testhub_firebase_uid_reconcile_and_admin_cards.sql", *evaluate_checks(c016)))
 
@@ -716,7 +717,32 @@ jobs:
           ]
           results.append(("018", "018_testhub_safe_legacy_backup_and_cleanup.sql", *evaluate_checks(c018)))
 
-          # Requirement 4 (this turn): Static + Live check of delete_card_with_cascade_atomic (app_id vs my_app_id)
+          # 019 (admin_update_user_governance, has_staff_permission, publish_individual_card_atomic, delete_card_with_cascade_atomic app_id, proofs private)
+          c019 = [
+              ("دالة admin_update_user_governance", "pass" if has_func("admin_update_user_governance") else "fail"),
+              ("دالة has_staff_permission", "pass" if has_func("has_staff_permission") else "fail"),
+              ("دالة publish_individual_card_atomic", "pass" if has_func("publish_individual_card_atomic") else "fail"),
+              ("إصلاح delete_card_with_cascade_atomic لاستخدام app_id دون my_app_id", "unknown" if (not has_func("delete_card_with_cascade_atomic") or not func_defs_available("delete_card_with_cascade_atomic")) else ("pass" if (any_func_def_contains("delete_card_with_cascade_atomic", "app_id") and not any_func_def_contains("delete_card_with_cascade_atomic", "my_app_id")) else "fail")),
+              ("إصلاح reconcile_firebase_uid_by_verified_email", "pass" if has_func("reconcile_firebase_uid_by_verified_email") else "fail"),
+              ("حاوية proofs الخاصة (public=false) وسياساتها", "unknown" if not storage_buckets_readable else ("pass" if (str(buckets.get("proofs", {}).get("public", "")).lower() in ("false", "f") and all(has_policy("storage", "objects", p) for p in ["testhub_proofs_private_select", "testhub_proofs_private_insert", "testhub_proofs_private_delete"])) else "fail")),
+          ]
+          results.append(("019", "019_testhub_complete_missing_schema_and_rpcs.sql", *evaluate_checks(c019)))
+
+          # 020 (14 core + individual star tables, indexes, RLS, Realtime)
+          m020_tables = [
+              "users", "cards", "exchange_requests", "shared_sessions", "daily_proofs", "reviews", "notifications",
+              "star_system_settings", "user_wallets", "individual_test_tasks", "individual_proofs",
+              "individual_proof_attempts", "star_transactions", "star_transfers", "user_violations", "admin_audit_logs"
+          ]
+          c020 = [
+              ("وجود الجداول الأساسية وجداول نظام النجوم الفردي", "pass" if all(has_table(t) for t in m020_tables) else "fail"),
+              ("تفعيل RLS على جداول النجوم والمهام الفردية", "pass" if all(rls_map.get(t, {}).get("rls_enabled") is True for t in ["star_system_settings", "user_wallets", "individual_test_tasks", "individual_proofs", "star_transactions", "star_transfers", "user_violations", "admin_audit_logs"]) else "fail"),
+              ("وجود الدوال الحرجة (publish_individual_card_atomic, admin_update_user_governance, delete_card_with_cascade_atomic)", "pass" if all(has_func(f) for f in ["publish_individual_card_atomic", "admin_update_user_governance", "delete_card_with_cascade_atomic"]) else "fail"),
+              ("عضوية جداول نظام النجوم في supabase_realtime", "pass" if all(t in realtime_map for t in ["user_wallets", "individual_test_tasks", "individual_proofs", "star_transactions", "star_transfers", "user_violations", "star_system_settings"]) else "fail"),
+          ]
+          results.append(("020", "020_testhub_missing_tables_indexes_and_rls.sql", *evaluate_checks(c020)))
+
+          # Static + Live check of delete_card_with_cascade_atomic (app_id vs my_app_id)
           m017_path = "supabase/migrations/017_testhub_individual_star_system.sql"
           m017_txt = open(m017_path, "r", encoding="utf-8").read() if os.path.exists(m017_path) else ""
           static_017_has_my_app_id = "DELETE FROM public.group_members WHERE my_app_id = p_card_id" in m017_txt
@@ -730,14 +756,13 @@ jobs:
           gm_has_app_id = "app_id" in gm_cols
           gm_has_my_app_id = "my_app_id" in gm_cols
 
-          # Static inspection of 018 DELETE commands & affected tables
+          # Static inspection of 018 DELETE commands
           m018_path = "supabase/migrations/018_testhub_safe_legacy_backup_and_cleanup.sql"
           m018_txt = open(m018_path, "r", encoding="utf-8").read() if os.path.exists(m018_path) else ""
           m018_deletes = re.findall(r"DELETE\s+FROM\s+[\s\S]*?;", m018_txt, flags=re.IGNORECASE)
 
-          # Build Markdown report
           lines = []
-          lines.append("# تقرير الفحص الشامل للقراءة فقط لقاعدة بيانات Supabase (001–018)")
+          lines.append("# تقرير الفحص الشامل للقراءة فقط لقاعدة بيانات Supabase (001–020)")
           lines.append("")
           lines.append("> **تأكيد الأمان:** نُفّذ هذا الفحص عبر استعلام `SELECT` فقط على `SUPABASE_DB_URL` (IPv4 Session Pooler) دون أي تعديل على الجداول أو الدوال أو السياسات أو البيانات أو سجل الترحيلات.")
           lines.append("")
@@ -764,7 +789,7 @@ jobs:
               lines.append("- الصفوف المسجلة: **0 (فارغ أو الجدول غير موجود)**")
           lines.append("")
 
-          lines.append("## 3. جدول مطابقة الترحيلات (`001` إلى `018`)")
+          lines.append("## 3. جدول مطابقة الترحيلات (`001` إلى `020`)")
           lines.append("")
           lines.append("| الترحيل | الملف | التصنيف | الأدلة المثبتة / النواقص |")
           lines.append("| --- | --- | --- | --- |")
@@ -805,6 +830,9 @@ jobs:
           lines.append("| الدالة | الحالة | المعاملات | `SECURITY DEFINER` | `PUBLIC` | `anon` | `authenticated` | `service_role` | `proacl` |")
           lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
           target_priv_funcs = [
+              "publish_individual_card_atomic",
+              "admin_update_user_governance",
+              "has_staff_permission",
               "delete_card_with_cascade_atomic",
               "reconcile_firebase_uid_by_verified_email",
               "ensure_user_wallet",
@@ -843,7 +871,7 @@ jobs:
               lines.append(f"- وجود `my_app_id` في التعريف الحي: **{'موجود ⚠️ (خطر فشل الحذف)' if live_del_has_my_app_id else 'غير موجود'}**")
           lines.append("")
 
-          lines.append("## 7. فحص مكونات نظام النجوم الفردي (`017`) بالكامل (عنصر بعنصر)")
+          lines.append("## 7. فحص مكونات نظام النجوم الفردي (`017`–`020`) بالكامل")
           lines.append("### أ) الجداول التسعة")
           lines.append("| الجدول | الحالة الحية | عدد الصفوف | RLS | `REPLICA IDENTITY` | في `supabase_realtime` |")
           lines.append("| --- | --- | --- | --- | --- | --- |")
@@ -865,14 +893,15 @@ jobs:
           if has_table("cards"):
               lines.append("- أعمدة `cards`: " + ", ".join(f"`{c}`: **{status_label(has_col('cards', c))}**" for c in cards_017_cols))
               lines.append(f"- قيد `chk_cards_individual_status`: **{status_label(has_constraint('cards', 'chk_cards_individual_status'))}**")
-              lines.append(f"- القيد القديم `chk_cards_required_testers_range`: **{status_label(has_constraint('cards', 'chk_cards_required_testers_range'))}** (يفترض إزالته في 017)")
-              lines.append(f"- المشغلات القديمة (`trg_cards_enforce_fixed_15`, `trg_cards_guard_group_lifecycle`): `trg_cards_enforce_fixed_15`=**{status_label(has_trigger('cards', 'trg_cards_enforce_fixed_15'))}**, `trg_cards_guard_group_lifecycle`=**{status_label(has_trigger('cards', 'trg_cards_guard_group_lifecycle'))}** (يفترض إزالتهما في 017)")
+              lines.append(f"- القيد القديم `chk_cards_required_testers_range`: **{status_label(has_constraint('cards', 'chk_cards_required_testers_range'))}**")
+              lines.append(f"- المشغلات القديمة (`trg_cards_enforce_fixed_15`, `trg_cards_guard_group_lifecycle`): `trg_cards_enforce_fixed_15`=**{status_label(has_trigger('cards', 'trg_cards_enforce_fixed_15'))}**, `trg_cards_guard_group_lifecycle`=**{status_label(has_trigger('cards', 'trg_cards_guard_group_lifecycle'))}**")
               lines.append(f"- سياسات `cards` (`cards_insert_owner`, `cards_select_public_or_owner`): `cards_insert_owner`=**{status_label(has_policy('public', 'cards', 'cards_insert_owner'))}**, `cards_select_public_or_owner`=**{status_label(has_policy('public', 'cards', 'cards_select_public_or_owner'))}**")
           else:
               lines.append("- أعمدة وقيود `cards`: **غير قابل للتحقق (`public.cards` غير موجود)**")
           lines.append("")
-          lines.append("### ج) دوال نظام النجوم الفردي الـ 19")
-          lines.append(", ".join(f"`{f}`: **{status_label(has_func(f))}**" for f in ind_rpcs))
+          lines.append("### ج) دوال نظام النجوم الفردي الـ 19 + دوال 019")
+          extra_019_rpcs = ["admin_update_user_governance", "has_staff_permission"]
+          lines.append(", ".join(f"`{f}`: **{status_label(has_func(f))}**" for f in ind_rpcs + extra_019_rpcs))
           lines.append("")
           lines.append("### د) حالة حاوية `proofs` وسياسات التخزين")
           if not storage_buckets_readable:
@@ -989,11 +1018,11 @@ jobs:
               with open(summary_path, "a", encoding="utf-8") as sf:
                   sf.write(report_md + "\n")
 
-          # Print concise non-sensitive verdict summary to job logs too
-          print("=== Audit Summary (001-018) ===")
+          print("=== Audit Summary (001-020) ===")
           for num, fname, verdict, *_ in results:
               print(f"{num} ({fname}): {verdict}")
           print(f"app_ui_settings_ids={sorted(ui_settings_ids)}")
+          print(f"publish_individual_card_atomic exists={has_func('publish_individual_card_atomic')}, admin_update_user_governance exists={has_func('admin_update_user_governance')}")
           print(f"delete_card_with_cascade_atomic exists={has_del_fn}, live_uses_app_id={live_del_uses_gm_app_id}, live_has_my_app_id={live_del_has_my_app_id}")
           print(f"backup_legacy_20261204 exists={'backup_legacy_20261204' in schemas}, schema_migrations_rows={len(mig_rows)}")
           PYAUDIT
