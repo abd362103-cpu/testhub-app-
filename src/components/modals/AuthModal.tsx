@@ -33,12 +33,14 @@ export const AuthModal: React.FC = () => {
     sendPasswordReset,
     saveUserProfile, 
     loginWithGoogle,
+    recoverIdentityUsingKey,
     currentUser,
     addToast
   } = useApp();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [recoveryKey, setRecoveryKey] = useState('');
   const [name, setName] = useState(currentUser?.name || '');
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarDataUrl, setAvatarDataUrl] = useState(currentUser?.avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80');
@@ -90,7 +92,7 @@ export const AuthModal: React.FC = () => {
 
   if (!isAuthModalOpen) return null;
 
-  const switchAuthStep = (step: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password') => {
+  const switchAuthStep = (step: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'identity_recovery') => {
     setAuthFeedback(null);
     setAuthStep(step);
   };
@@ -118,6 +120,17 @@ export const AuthModal: React.FC = () => {
     setLoading(true);
     try {
       await loginUserWithEmail(email.trim(), password);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleIdentityRecoverySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recoveryKey.trim()) return;
+    setLoading(true);
+    try {
+      await recoverIdentityUsingKey(recoveryKey.trim());
     } finally {
       setLoading(false);
     }
@@ -262,9 +275,11 @@ export const AuthModal: React.FC = () => {
           <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-3 border ${
             authStep === 'verify'
               ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-              : 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
+              : authStep === 'identity_recovery'
+                ? 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+                : 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
           }`}>
-            {authStep === 'verify' ? <MailCheck className="w-6 h-6" /> : <ShieldCheck className="w-6 h-6" />}
+            {authStep === 'verify' ? <MailCheck className="w-6 h-6" /> : authStep === 'identity_recovery' ? <KeyRound className="w-6 h-6" /> : <ShieldCheck className="w-6 h-6" />}
           </div>
           <h3 className="text-lg font-black text-white">
             {authStep === 'login' && 'تسجيل الدخول إلى حسابك'}
@@ -272,6 +287,7 @@ export const AuthModal: React.FC = () => {
             {authStep === 'verify' && 'تأكيد وتفعيل البريد الإلكتروني'}
             {authStep === 'forgot_password' && 'استعادة كلمة المرور'}
             {authStep === 'profile' && 'إعداد الملف الشخصي والصورة'}
+            {authStep === 'identity_recovery' && 'استعادة وربط الهوية (Identity Recovery)'}
           </h3>
           <p className="text-xs text-slate-400 mt-1">
             {authStep === 'login' && 'أدخل بياناتك السحابية الموثقة للوصول إلى بطاقات الاختبار'}
@@ -279,6 +295,7 @@ export const AuthModal: React.FC = () => {
             {authStep === 'verify' && 'التحقق من البريد الإلكتروني إلزامي لتنشيط حسابك وضمان أمان المنصة'}
             {authStep === 'forgot_password' && 'أدخل بريدك الإلكتروني لتلقي رابط إعادة التعيين الآمن'}
             {authStep === 'profile' && 'تعديل اسمك وصورتك الشخصية الظاهرة في بطاقاتك المنشورة'}
+            {authStep === 'identity_recovery' && 'تم اكتشاف تعارض في معرّف الحساب. أدخل مفتاح الاسترداد الخاص بك لربط الحساب الأصلي بأمان.'}
           </p>
         </div>
 
@@ -732,6 +749,61 @@ export const AuthModal: React.FC = () => {
                 </>
               )}
             </button>
+          </form>
+        )}
+
+        {/* STEP: Identity Recovery */}
+        {authStep === 'identity_recovery' && (
+          <form onSubmit={handleIdentityRecoverySubmit} className="space-y-4">
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs leading-relaxed">
+              <p className="font-bold mb-1">تعارض في معرّف الهوية (IDENTITY_EMAIL_CONFLICT)</p>
+              <p>حسابك مسجل في Firebase ولكن معرّفه الجديد لا يطابق السجل القديم في قاعدة البيانات. أدخل مفتاح الاسترداد المخصص لحسابك لإتمام عملية الربط الفوري.</p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1">
+                مفتاح الاسترداد (Recovery Key) <span className="text-rose-500">*</span>
+              </label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  required
+                  value={recoveryKey}
+                  onChange={(e) => setRecoveryKey(e.target.value)}
+                  placeholder="testhub_rec_..."
+                  className="w-full pr-10 pl-3 py-2.5 rounded-2xl bg-slate-800 border border-slate-700 text-xs text-white font-mono outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 rounded-2xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors shadow-sm flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>جاري استعادة وربط الهوية...</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>تأكيد مفتاح الاسترداد وربط الحساب</span>
+                </>
+              )}
+            </button>
+
+            <div className="text-center pt-2">
+              <button
+                type="button"
+                onClick={() => switchAuthStep('login')}
+                className="text-xs font-bold text-indigo-400 hover:underline"
+              >
+                العودة إلى تسجيل الدخول
+              </button>
+            </div>
           </form>
         )}
 
