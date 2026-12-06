@@ -1,0 +1,76 @@
+name: Sync TestHub Identity Mappings (Firebase to Supabase Bridge)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'وضع التشغيل: dry_run (معاينة مطابقة الحسابات بدون كتابة) أو apply (إدراج سجلات الربط فعلياً)'
+        required: true
+        default: 'dry_run'
+        type: choice
+        options:
+          - dry_run
+          - apply
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testhub-sync-identity-mappings
+  cancel-in-progress: false
+
+jobs:
+  sync_identities:
+    name: Sync Verified Firebase Identities to Supabase Mappings
+    runs-on: ubuntu-latest
+
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      MODE: ${{ github.event.inputs.mode }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required repository secrets (masked)
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          missing=0
+          for s in SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY FIREBASE_SERVICE_ACCOUNT; do
+            if [ -z "${!s:-}" ]; then
+              echo "::error::Missing required GitHub Repository Secret: ${s}"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All required secrets are present (values masked)."
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install project dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+
+      - name: Execute Identity Mapping Synchronization Bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          if [ "${MODE}" = "apply" ]; then
+            echo "Executing in APPLY mode..."
+            npx tsx supabase/manual_maintenance/sync_identity_mappings.ts --apply
+          else
+            echo "Executing in DRY-RUN mode..."
+            npx tsx supabase/manual_maintenance/sync_identity_mappings.ts --dry-run
+          fi
