@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'وضع التشغيل: dry_run (معاينة مطابقة الحسابات بدون كتابة) أو apply (إدراج سجلات الربط فعلياً)'
+        description: 'وضع التشغيل: apply (تطبيق وإدراج سجلات الربط فعلياً - الافتراضي) أو dry_run (معاينة مطابقة الحسابات بدون كتابة)'
         required: true
-        default: 'dry_run'
+        default: 'apply'
         type: choice
         options:
-          - dry_run
           - apply
+          - dry_run
 
 permissions:
   contents: read
@@ -29,7 +29,7 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
       FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-      MODE: ${{ github.event.inputs.mode }}
+      MODE: ${{ github.event.inputs.mode || 'apply' }}
 
     steps:
       - name: Checkout repository
@@ -100,13 +100,13 @@ jobs:
 
           REVOKE ALL ON TABLE public.user_identity_mappings FROM PUBLIC, anon;
           GRANT ALL PRIVILEGES ON TABLE public.user_identity_mappings TO service_role;
-          GRANT SELECT ON TABLE public.user_identity_mappings TO authenticated;
+          GRANT SELECT ON TABLE public.user_identity_mappings TO anon, authenticated;
 
           DROP POLICY IF EXISTS "Allow users to read own identity mapping" ON public.user_identity_mappings;
           CREATE POLICY "Allow users to read own identity mapping"
             ON public.user_identity_mappings
             FOR SELECT
-            TO authenticated
+            TO anon, authenticated
             USING (
               firebase_uid = left(trim(COALESCE(NULLIF(auth.jwt() ->> 'sub', ''), NULLIF(auth.jwt() ->> 'user_id', ''), '')), 128)
               OR user_id = public.firebase_uid()
@@ -163,10 +163,40 @@ jobs:
         run: |
           set -euo pipefail
           set +x
-          if [ "${MODE}" = "apply" ]; then
-            echo "Executing in APPLY mode..."
-            npx tsx supabase/manual_maintenance/sync_identity_mappings.ts --apply
-          else
+          if [ "${MODE}" = "dry_run" ]; then
             echo "Executing in DRY-RUN mode..."
             npx tsx supabase/manual_maintenance/sync_identity_mappings.ts --dry-run
+          else
+            echo "Executing in APPLY mode..."
+            npx tsx supabase/manual_maintenance/sync_identity_mappings.ts --apply
           fi
+
+      - name: Verify Admin Identity Mapping via psql
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          export PGCONNECT_TIMEOUT=20
+          export PGSSLMODE="${PGSSLMODE:-require}"
+          echo "================================================================"
+          echo "Verification: Checking Identity Mapping Status for abd362103@gmail.com"
+          echo "================================================================"
+          psql -X -v ON_ERROR_STOP=1 "$SUPABASE_DB_URL" << 'EOSQL'
+          SELECT 
+            u.id AS user_id,
+            u.email,
+            u.name,
+            u.is_admin,
+            m.firebase_uid,
+            m.created_by,
+            m.created_at AS mapped_at,
+            CASE 
+              WHEN m.firebase_uid IS NOT NULL THEN 'MAPPED_SUCCESSFULLY'
+              WHEN u.id IS NOT NULL THEN 'USER_EXISTS_BUT_NOT_MAPPED'
+              ELSE 'USER_NOT_FOUND'
+            END AS mapping_status
+          FROM public.users u
+          LEFT JOIN public.user_identity_mappings m ON m.user_id = u.id
+          WHERE lower(trim(u.email)) = 'abd362103@gmail.com';
+          EOSQL
+          echo "================================================================"
