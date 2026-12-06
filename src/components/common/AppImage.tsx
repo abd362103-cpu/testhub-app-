@@ -24,6 +24,7 @@ import {
   StorageSignedFailureCategory,
 } from '../../services/imageService';
 import { auth } from '../../services/firebase';
+import { getEffectiveSessionUserId } from '../../services/supabase';
 import { AppImageDiagnosticInfo, AppImageLoadStatus } from '../../types';
 
 interface AppImageProps {
@@ -57,7 +58,7 @@ let lastAppImageCacheUid: string | null = null;
 
 function getCurrentAppImageAuthUid(): string {
   try {
-    const uid = auth?.currentUser?.uid;
+    const uid = getEffectiveSessionUserId() || auth?.currentUser?.uid;
     return typeof uid === 'string' && uid.trim() ? uid.trim() : 'anon';
   } catch {
     return 'anon';
@@ -371,10 +372,7 @@ export const AppImage: React.FC<AppImageProps> = ({
     }
 
     const pathType = classifyImagePathType(activeCandidate);
-    const isRemoteAppIconSlot =
-      imageSource === 'group_card_preview' ||
-      imageSource === 'group_detail_card' ||
-      imageSource === 'group_workspace';
+    const isRemoteAppIconSlot = imageSource === 'card_grid';
 
     if (
       pathType === 'malformed' ||
@@ -397,9 +395,7 @@ export const AppImage: React.FC<AppImageProps> = ({
     if (
       bucketHint === 'public-assets' &&
       (pathType === 'storage_relative_path' || isStorageRelativePath(activeCandidate)) &&
-      !activeCandidate.startsWith('proofs/') &&
-      !activeCandidate.startsWith('group-proofs/') &&
-      !activeCandidate.startsWith('chat-uploads/')
+      !activeCandidate.startsWith('proofs/')
     ) {
       const publicUrl = normalizeAppIconStorageValue(activeCandidate);
       if (publicUrl && (publicUrl.startsWith('https://') || publicUrl.startsWith('http://'))) {
@@ -416,14 +412,8 @@ export const AppImage: React.FC<AppImageProps> = ({
       pathType === 'storage_relative_path' ||
       (pathType === 'storage_signed_url' && !activeCandidate.includes('token=')) ||
       isStorageRelativePath(activeCandidate) ||
-      activeCandidate.startsWith('group-proofs/') ||
-      activeCandidate.startsWith('chat-uploads/') ||
       activeCandidate.includes('/storage/v1/object/public/proofs/') ||
-      activeCandidate.includes('/storage/v1/object/public/chat-uploads/') ||
-      activeCandidate.includes('/storage/v1/object/public/group-proofs/') ||
       activeCandidate.includes('/storage/v1/object/authenticated/proofs/') ||
-      activeCandidate.includes('/storage/v1/object/authenticated/chat-uploads/') ||
-      activeCandidate.includes('/storage/v1/object/authenticated/group-proofs/') ||
       activeCandidate.includes('/storage/v1/object/authenticated/public-assets/');
 
     if (!needsAsyncResolution) {

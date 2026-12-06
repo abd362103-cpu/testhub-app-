@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   readonly-audit:
-    name: Read-Only Live DB Fingerprint & Migration Audit (001-020)
+    name: Read-Only Live DB Fingerprint & Migration Audit (001-025)
     runs-on: ubuntu-latest
 
     env:
@@ -264,6 +264,8 @@ jobs:
               'public.star_transfers', CASE WHEN to_regclass('public.star_transfers') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.star_transfers', false, true, '')::text ELSE NULL END,
               'public.user_violations', CASE WHEN to_regclass('public.user_violations') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.user_violations', false, true, '')::text ELSE NULL END,
               'public.admin_audit_logs', CASE WHEN to_regclass('public.admin_audit_logs') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.admin_audit_logs', false, true, '')::text ELSE NULL END,
+              'public.user_identity_mappings', CASE WHEN to_regclass('public.user_identity_mappings') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.user_identity_mappings', false, true, '')::text ELSE NULL END,
+              'public.admin_recovery_keys', CASE WHEN to_regclass('public.admin_recovery_keys') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM public.admin_recovery_keys', false, true, '')::text ELSE NULL END,
               'backup_legacy_20261204.cards', CASE WHEN to_regclass('backup_legacy_20261204.cards') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.cards', false, true, '')::text ELSE NULL END,
               'backup_legacy_20261204.test_groups', CASE WHEN to_regclass('backup_legacy_20261204.test_groups') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.test_groups', false, true, '')::text ELSE NULL END,
               'backup_legacy_20261204.group_members', CASE WHEN to_regclass('backup_legacy_20261204.group_members') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.group_members', false, true, '')::text ELSE NULL END,
@@ -277,6 +279,37 @@ jobs:
               'backup_legacy_20261204.daily_proofs', CASE WHEN to_regclass('backup_legacy_20261204.daily_proofs') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.daily_proofs', false, true, '')::text ELSE NULL END,
               'backup_legacy_20261204.app_fingerprints', CASE WHEN to_regclass('backup_legacy_20261204.app_fingerprints') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.app_fingerprints', false, true, '')::text ELSE NULL END,
               'backup_legacy_20261204.storage_objects_manifest', CASE WHEN to_regclass('backup_legacy_20261204.storage_objects_manifest') IS NOT NULL THEN query_to_xml('SELECT count(*) AS cnt FROM backup_legacy_20261204.storage_objects_manifest', false, true, '')::text ELSE NULL END
+            ),
+            'identity_and_storage_audit', jsonb_build_object(
+              'duplicate_emails_xml', CASE
+                WHEN to_regclass('public.users') IS NOT NULL
+                THEN query_to_xml('SELECT lower(trim(email)) AS norm_email, count(*) AS cnt FROM public.users WHERE email IS NOT NULL AND trim(email) <> '''' GROUP BY lower(trim(email)) HAVING count(*) > 1', false, true, '')::text
+                ELSE NULL
+              END,
+              'admin_accounts_xml', CASE
+                WHEN to_regclass('public.users') IS NOT NULL
+                THEN query_to_xml('SELECT id, email, is_email_verified, is_banned, created_at FROM public.users WHERE is_admin = true ORDER BY created_at ASC', false, true, '')::text
+                ELSE NULL
+              END,
+              'recovery_keys_status_xml', CASE
+                WHEN to_regclass('public.admin_recovery_keys') IS NOT NULL
+                THEN query_to_xml('SELECT count(*) AS total, count(*) FILTER (WHERE is_consumed = false AND expires_at > now()) AS active_unconsumed, count(*) FILTER (WHERE is_consumed = true) AS consumed, count(*) FILTER (WHERE is_consumed = false AND expires_at <= now()) AS expired_unconsumed FROM public.admin_recovery_keys', false, true, '')::text
+                ELSE NULL
+              END,
+              'storage_objects_summary_xml', CASE
+                WHEN to_regclass('storage.objects') IS NOT NULL
+                THEN query_to_xml('SELECT bucket_id, count(*) AS obj_count, COALESCE(sum(COALESCE((metadata ->> ''size'')::bigint, 0)), 0) AS total_bytes FROM storage.objects GROUP BY bucket_id ORDER BY bucket_id', false, true, '')::text
+                ELSE NULL
+              END,
+              'unreferenced_storage_summary_xml', CASE
+                WHEN to_regclass('storage.objects') IS NOT NULL
+                 AND to_regclass('public.users') IS NOT NULL
+                 AND to_regclass('public.cards') IS NOT NULL
+                 AND to_regclass('public.individual_proofs') IS NOT NULL
+                 AND to_regclass('public.individual_proof_attempts') IS NOT NULL
+                THEN query_to_xml('SELECT o.bucket_id, count(*) AS unreferenced_count FROM storage.objects o WHERE o.bucket_id IN (''public-assets'', ''proofs'', ''chat-uploads'', ''group-proofs'') AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.avatar_url LIKE ''%'' || o.name || ''%'') AND NOT EXISTS (SELECT 1 FROM public.cards c WHERE c.app_icon_url LIKE ''%'' || o.name || ''%'') AND NOT EXISTS (SELECT 1 FROM public.individual_proofs ip WHERE ip.storage_path = o.name OR ip.storage_path = o.bucket_id || ''/'' || o.name) AND NOT EXISTS (SELECT 1 FROM public.individual_proof_attempts ipa WHERE ipa.storage_path = o.name OR ipa.storage_path = o.bucket_id || ''/'' || o.name) GROUP BY o.bucket_id ORDER BY o.bucket_id', false, true, '')::text
+                ELSE NULL
+              END
             )
           );
           SQL
@@ -317,7 +350,7 @@ jobs:
           fi
           echo "Read-only database snapshot captured successfully."
 
-      - name: Analyze snapshot, match migrations 001-020, and publish Job Summary
+      - name: Analyze snapshot, match migrations 001-024, and publish Job Summary
         shell: bash
         run: |
           set -euo pipefail
@@ -455,7 +488,7 @@ jobs:
 
           def is_recorded_in_history(num_prefix):
               for v in recorded_versions:
-                  if v == num_prefix or v.startswith(num_prefix):
+                  if v == num_prefix or v.startswith(num_prefix) or (len(v) == 14 and v.endswith(num_prefix)):
                       return True
               for n in recorded_names:
                   if n.startswith(f"{num_prefix}_") or n == num_prefix:
@@ -503,6 +536,14 @@ jobs:
               and has_func("is_group_before_cleanup")
               and any_func_def_contains("submit_group_daily_proof_atomic", "testhub.internal_proof_rpc")
           )
+          m025_core_applied = (
+              has_func("admin_purge_legacy_trial_data_for_clean_rebuild")
+              and not any(has_table(t) for t in [
+                  "test_groups", "group_members", "group_apps",
+                  "group_app_tasks", "group_daily_proofs", "group_private_messages",
+                  "exchange_requests", "shared_sessions", "daily_proofs", "app_fingerprints"
+              ])
+          )
 
           def evaluate_checks(checks):
               passed = [c for c in checks if c[1] == "pass"]
@@ -528,59 +569,62 @@ jobs:
 
           # 001
           c001 = [
-              ("الجداول الـ 7 الأساسية (users..notifications)", "pass" if all(has_table(t) for t in ["users", "cards", "exchange_requests", "shared_sessions", "daily_proofs", "reviews", "notifications"]) else "fail"),
+              ("الجداول الأساسية المتبقية (users, cards, reviews, notifications)", "pass" if all(has_table(t) for t in ["users", "cards", "reviews", "notifications"]) else "fail"),
               ("الدوال الأساسية (firebase_uid, is_app_admin, is_user_active_account)", "pass" if all(has_func(f) for f in ["firebase_uid", "is_app_admin", "is_user_active_account"]) else "fail"),
-              ("دوال التبادل القديمة (accept_exchange_atomic, create_shared_session_atomic, append_shared_note_atomic, exit_shared_session_atomic)", "pass" if all(has_func(f) for f in ["accept_exchange_atomic", "create_shared_session_atomic", "append_shared_note_atomic", "exit_shared_session_atomic"]) else "fail"),
+              ("دوال التبادل القديمة (تم إسقاطها بالترحيل 025)", "superseded" if m025_core_applied else ("pass" if all(has_func(f) for f in ["accept_exchange_atomic", "create_shared_session_atomic", "append_shared_note_atomic", "exit_shared_session_atomic"]) else "fail")),
               ("الفهارس الأساسية (idx_users_email_unique, idx_cards_owner_id, idx_notifications_user_id)", "pass" if all(i in indexes_set for i in ["idx_users_email_unique", "idx_cards_owner_id", "idx_notifications_user_id"]) else "fail"),
-              ("الحاويات الثلاث (public-assets, proofs, chat-uploads)", "unknown" if not storage_buckets_readable else ("pass" if all(b in buckets for b in ["public-assets", "proofs", "chat-uploads"]) else "fail")),
+              ("الحاويتان النشطتان (public-assets, proofs)", "unknown" if not storage_buckets_readable else ("pass" if all(b in buckets for b in ["public-assets", "proofs"]) else "fail")),
           ]
           results.append(("001", "001_testhub_core_schema_and_auth.sql", *evaluate_checks(c001)))
 
           # 002
           c002 = [
               ("عمود cards.is_group_only", "pass" if has_col("cards", "is_group_only") else "fail"),
-              ("جداول المجموعات الـ 6 (test_groups, app_fingerprints, group_members, group_apps, group_app_tasks, group_daily_proofs)", "pass" if all(has_table(t) for t in ["test_groups", "app_fingerprints", "group_members", "group_apps", "group_app_tasks", "group_daily_proofs"]) else "fail"),
-              ("دوال المجموعات والبصمة (compute_app_fingerprint, check_app_duplicate, get_public_active_groups, get_my_test_groups, get_group_private_details)", "pass" if all(has_func(f) for f in ["compute_app_fingerprint", "check_app_duplicate", "get_public_active_groups", "get_my_test_groups", "get_group_private_details"]) else "fail"),
-              ("المشغلات trg_test_groups_lifecycle_guard وtrg_group_app_tasks_guard وtrg_group_daily_proofs_guard", "pass" if all(has_trigger(t, tr) for t, tr in [("test_groups", "trg_test_groups_lifecycle_guard"), ("group_app_tasks", "trg_group_app_tasks_guard"), ("group_daily_proofs", "trg_group_daily_proofs_guard")]) else "fail"),
-              ("حاوية group-proofs", "unknown" if not storage_buckets_readable else ("pass" if "group-proofs" in buckets else "fail")),
-              ("قيد uq_group_members_group_uid", "pass" if has_constraint("group_members", "uq_group_members_group_uid") else ("superseded" if m015_core_applied else "fail")),
+              ("جداول المجموعات الـ 6 (test_groups, app_fingerprints, group_members, group_apps, group_app_tasks, group_daily_proofs)", "superseded" if m025_core_applied else ("pass" if all(has_table(t) for t in ["test_groups", "app_fingerprints", "group_members", "group_apps", "group_app_tasks", "group_daily_proofs"]) else "fail")),
+              ("دوال المجموعات والبصمة (تم إسقاطها بالترحيل 025)", "superseded" if m025_core_applied else ("pass" if all(has_func(f) for f in ["compute_app_fingerprint", "check_app_duplicate", "get_public_active_groups", "get_my_test_groups", "get_group_private_details"]) else "fail")),
+              ("المشغلات trg_test_groups_lifecycle_guard وtrg_group_app_tasks_guard وtrg_group_daily_proofs_guard", "superseded" if m025_core_applied else ("pass" if all(has_trigger(t, tr) for t, tr in [("test_groups", "trg_test_groups_lifecycle_guard"), ("group_app_tasks", "trg_group_app_tasks_guard"), ("group_daily_proofs", "trg_group_daily_proofs_guard")]) else "fail")),
+              ("حاوية group-proofs", "superseded" if (m025_core_applied and (not storage_buckets_readable or "group-proofs" not in buckets)) else ("unknown" if not storage_buckets_readable else ("pass" if "group-proofs" in buckets else "fail"))),
+              ("قيد uq_group_members_group_uid", "pass" if has_constraint("group_members", "uq_group_members_group_uid") else ("superseded" if (m015_core_applied or m025_core_applied) else "fail")),
           ]
           results.append(("002", "002_testhub_group_system.sql", *evaluate_checks(c002)))
 
           # 003
           c003 = [
-              ("الفهرس الفريد uq_test_groups_single_waiting", "pass" if "uq_test_groups_single_waiting" in indexes_set else "fail"),
-              ("دالة get_public_waiting_group_summary", "pass" if has_func("get_public_waiting_group_summary") else "fail"),
-              ("دالة create_card_and_assign_group_atomic", "pass" if has_func("create_card_and_assign_group_atomic") else "fail"),
-              ("قفل create_waiting_test_group التلقائي (حماية مقصودة)", "unknown" if not func_defs_available("create_waiting_test_group") else ("pass" if any_func_def_contains("create_waiting_test_group", "Automatic waiting group management") else "fail")),
-              ("Trigger trg_cards_enforce_fixed_15", "pass" if has_trigger("cards", "trg_cards_enforce_fixed_15") else ("superseded" if m017_core_applied else "fail")),
+              ("الفهرس الفريد uq_test_groups_single_waiting", "superseded" if m025_core_applied else ("pass" if "uq_test_groups_single_waiting" in indexes_set else "fail")),
+              ("دالة get_public_waiting_group_summary", "superseded" if m025_core_applied else ("pass" if has_func("get_public_waiting_group_summary") else "fail")),
+              ("دالة create_card_and_assign_group_atomic", "superseded" if m025_core_applied else ("pass" if has_func("create_card_and_assign_group_atomic") else "fail")),
+              ("قفل create_waiting_test_group التلقائي (حماية مقصودة)", "superseded" if m025_core_applied else ("unknown" if not func_defs_available("create_waiting_test_group") else ("pass" if any_func_def_contains("create_waiting_test_group", "Automatic waiting group management") else "fail"))),
+              ("Trigger trg_cards_enforce_fixed_15", "pass" if has_trigger("cards", "trg_cards_enforce_fixed_15") else ("superseded" if (m017_core_applied or m025_core_applied) else "fail")),
           ]
           results.append(("003", "003_testhub_auto_groups_capacity_15.sql", *evaluate_checks(c003)))
 
           # 004
           c004 = [
-              ("جداول المحاولات والرسائل (group_daily_proof_attempts, group_private_messages)", "pass" if all(has_table(t) for t in ["group_daily_proof_attempts", "group_private_messages"]) else "fail"),
-              ("أعمدة group_daily_proofs الإضافية (attempts_count, current_attempt_id, day_deadline_at, credited_at, late_review_status)", "pass" if all(has_col("group_daily_proofs", c) for c in ["attempts_count", "current_attempt_id", "day_deadline_at", "credited_at", "late_review_status"]) else "fail"),
-              ("دوال الإثبات والدردشة (submit_group_daily_proof_atomic, review_group_daily_proof_atomic, send_group_private_message_atomic, get_group_workspace_state, get_public_group_apps_preview)", "pass" if all(has_func(f) for f in ["submit_group_daily_proof_atomic", "review_group_daily_proof_atomic", "send_group_private_message_atomic", "get_group_workspace_state", "get_public_group_apps_preview"]) else "fail"),
-              ("دوال صلاحية القراءة الخاصة (can_read_chat_upload_object, can_read_group_proof_object)", "pass" if (has_func("can_read_chat_upload_object") and has_func("can_read_group_proof_object")) else "fail"),
-              ("خصوصية chat-uploads (public=false)", "unknown" if not storage_buckets_readable else ("pass" if str(buckets.get("chat-uploads", {}).get("public", "")).lower() in ("false", "f") else "fail")),
+              ("جداول المحاولات والرسائل (group_daily_proof_attempts, group_private_messages)", "superseded" if m025_core_applied else ("pass" if all(has_table(t) for t in ["group_daily_proof_attempts", "group_private_messages"]) else "fail")),
+              ("أعمدة group_daily_proofs الإضافية", "superseded" if m025_core_applied else ("pass" if all(has_col("group_daily_proofs", c) for c in ["attempts_count", "current_attempt_id", "day_deadline_at", "credited_at", "late_review_status"]) else "fail")),
+              ("دوال الإثبات والدردشة للمجموعات (تم إسقاطها بالترحيل 025)", "superseded" if m025_core_applied else ("pass" if all(has_func(f) for f in ["submit_group_daily_proof_atomic", "review_group_daily_proof_atomic", "send_group_private_message_atomic", "get_group_workspace_state", "get_public_group_apps_preview"]) else "fail")),
+              ("دوال صلاحية القراءة الخاصة (can_read_chat_upload_object, can_read_group_proof_object)", "superseded" if m025_core_applied else ("pass" if (has_func("can_read_chat_upload_object") and has_func("can_read_group_proof_object")) else "fail")),
+              ("خصوصية chat-uploads (public=false)", "superseded" if (m025_core_applied and (not storage_buckets_readable or "chat-uploads" not in buckets)) else ("unknown" if not storage_buckets_readable else ("pass" if str(buckets.get("chat-uploads", {}).get("public", "")).lower() in ("false", "f") else "fail"))),
           ]
           results.append(("004", "004_testhub_group_proofs_chat.sql", *evaluate_checks(c004)))
 
           # 005
           c005 = [
-              ("دوال انتظار التعديل والحذف (update_waiting_group_app_atomic, delete_waiting_group_app_atomic)", "pass" if all(has_func(f) for f in ["update_waiting_group_app_atomic", "delete_waiting_group_app_atomic"]) else "fail"),
-              ("نسخة 9 وسائط من create_card_and_assign_group_atomic (p_target_group_id)", "pass" if has_func("create_card_and_assign_group_atomic", "p_target_group_id") else "fail"),
-              ("إرجاع group_id في get_public_waiting_group_summary وowner_uid في get_public_group_apps_preview", "unknown" if (not func_defs_available("get_public_waiting_group_summary") or not func_defs_available("get_public_group_apps_preview")) else ("pass" if (any_func_def_contains("get_public_waiting_group_summary", "group_id") and any_func_def_contains("get_public_group_apps_preview", "owner_uid")) else "fail")),
-              ("عضوية group_apps في supabase_realtime", "pass" if "group_apps" in realtime_map else "fail"),
-              ("Trigger trg_cards_guard_group_lifecycle", "pass" if has_trigger("cards", "trg_cards_guard_group_lifecycle") else ("superseded" if m017_core_applied else "fail")),
+              ("دوال انتظار التعديل والحذف (update_waiting_group_app_atomic, delete_waiting_group_app_atomic)", "superseded" if m025_core_applied else ("pass" if all(has_func(f) for f in ["update_waiting_group_app_atomic", "delete_waiting_group_app_atomic"]) else "fail")),
+              ("نسخة 9 وسائط من create_card_and_assign_group_atomic (p_target_group_id)", "superseded" if m025_core_applied else ("pass" if has_func("create_card_and_assign_group_atomic", "p_target_group_id") else "fail")),
+              ("إرجاع group_id في get_public_waiting_group_summary وowner_uid في get_public_group_apps_preview", "superseded" if m025_core_applied else ("unknown" if (not func_defs_available("get_public_waiting_group_summary") or not func_defs_available("get_public_group_apps_preview")) else ("pass" if (any_func_def_contains("get_public_waiting_group_summary", "group_id") and any_func_def_contains("get_public_group_apps_preview", "owner_uid")) else "fail"))),
+              ("عضوية group_apps في supabase_realtime", "superseded" if m025_core_applied else ("pass" if "group_apps" in realtime_map else "fail")),
+              ("Trigger trg_cards_guard_group_lifecycle", "pass" if has_trigger("cards", "trg_cards_guard_group_lifecycle") else ("superseded" if (m017_core_applied or m025_core_applied) else "fail")),
           ]
           results.append(("005", "005_testhub_group_icons_edit_delete.sql", *evaluate_checks(c005)))
 
           # 006
           rt_13 = ["test_groups", "group_members", "group_apps", "group_app_tasks", "group_daily_proofs", "group_private_messages", "cards", "exchange_requests", "shared_sessions", "daily_proofs", "reviews", "notifications", "users"]
           rt_13_ok = all(t in realtime_map for t in rt_13)
-          if is_recorded_in_history("006") and rt_13_ok:
+          rt_core_after_025 = all(t in realtime_map for t in ["cards", "reviews", "notifications", "users"])
+          if m025_core_applied:
+              c006 = [("عضوية الجداول الأساسية في supabase_realtime بعد إزالة جداول المجموعات بالترحيل 025", "superseded" if rt_core_after_025 else "fail")]
+          elif is_recorded_in_history("006") and rt_13_ok:
               c006 = [("مسجل في schema_migrations وجميع الجداول الـ 13 في supabase_realtime", "pass")]
           elif rt_13_ok and not m008_core_applied:
               c006 = [("الجداول الـ 13 في supabase_realtime بدون وجود 008 (يثبت تنفيذ 006)", "pass")]
@@ -610,9 +654,9 @@ jobs:
           # 008
           grp6 = ["test_groups", "group_members", "group_apps", "group_app_tasks", "group_daily_proofs", "group_private_messages"]
           c008 = [
-              ("REPLICA IDENTITY FULL على جداول المجموعات الـ 6", "pass" if all(rls_map.get(t, {}).get("replident") == "f" for t in grp6) else "fail"),
-              ("وجود updated_at في get_public_group_apps_preview وget_group_workspace_state", "unknown" if (not func_defs_available("get_public_group_apps_preview") or not func_defs_available("get_group_workspace_state")) else ("pass" if (any_func_def_contains("get_public_group_apps_preview", "updated_at") and any_func_def_contains("get_group_workspace_state", "updated_at")) else "fail")),
-              ("الجداول الـ 13 في supabase_realtime", "pass" if rt_13_ok else "fail"),
+              ("REPLICA IDENTITY FULL على جداول المجموعات الـ 6", "superseded" if m025_core_applied else ("pass" if all(rls_map.get(t, {}).get("replident") == "f" for t in grp6) else "fail")),
+              ("وجود updated_at في get_public_group_apps_preview وget_group_workspace_state", "superseded" if m025_core_applied else ("unknown" if (not func_defs_available("get_public_group_apps_preview") or not func_defs_available("get_group_workspace_state")) else ("pass" if (any_func_def_contains("get_public_group_apps_preview", "updated_at") and any_func_def_contains("get_group_workspace_state", "updated_at")) else "fail"))),
+              ("الجداول الـ 13 في supabase_realtime", "superseded" if m025_core_applied else ("pass" if rt_13_ok else "fail")),
           ]
           results.append(("008", "008_testhub_realtime_and_icons_hardening.sql", *evaluate_checks(c008)))
 
@@ -621,14 +665,14 @@ jobs:
           c009 = [
               ("جدول app_ui_settings مع العمود id", "pass" if (has_ui_tbl and has_col("app_ui_settings", "id") and has_col("app_ui_settings", "border_color") and has_col("app_ui_settings", "border_width")) else "fail"),
               ("سياسات app_ui_settings الثلاث", "pass" if all(has_policy("public", "app_ui_settings", p) for p in ["app_ui_settings_select_all", "app_ui_settings_insert_admin", "app_ui_settings_update_admin"]) else "fail"),
-              ("صف id = 'group_card_frame' في app_ui_settings", "unknown" if not has_ui_tbl else ("pass" if "group_card_frame" in ui_settings_ids else "fail")),
+              ("صف id = 'group_card_frame' في app_ui_settings", "superseded" if m025_core_applied else ("unknown" if not has_ui_tbl else ("pass" if "group_card_frame" in ui_settings_ids else "fail"))),
           ]
           results.append(("009", "009_testhub_group_frame_settings.sql", *evaluate_checks(c009)))
 
           # 010
           c010 = [
               ("أعمدة background_color وtext_color وaccent_color في app_ui_settings", "pass" if (has_ui_tbl and all(has_col("app_ui_settings", c) for c in ["background_color", "text_color", "accent_color"])) else "fail"),
-              ("صف id = 'group_name_badge' في app_ui_settings", "unknown" if not has_ui_tbl else ("pass" if "group_name_badge" in ui_settings_ids else "fail")),
+              ("صف id = 'group_name_badge' في app_ui_settings", "superseded" if m025_core_applied else ("unknown" if not has_ui_tbl else ("pass" if "group_name_badge" in ui_settings_ids else "fail"))),
           ]
           results.append(("010", "010_testhub_group_name_badge_settings.sql", *evaluate_checks(c010)))
 
@@ -636,15 +680,15 @@ jobs:
           c011 = [
               ("search_path=public, pg_temp على is_app_admin وis_user_active_account", "pass" if (has_func_config("is_app_admin", "search_path") and has_func_config("is_user_active_account", "search_path")) else "fail"),
               ("سياسة notifications_insert_self_or_admin", "pass" if has_policy("public", "notifications", "notifications_insert_self_or_admin") else "fail"),
-              ("تحقق google_group_joined وweb_opt_in_completed داخل submit_group_daily_proof_atomic", "unknown" if not func_defs_available("submit_group_daily_proof_atomic") else ("pass" if (any_func_def_contains("submit_group_daily_proof_atomic", "google_group_joined") and any_func_def_contains("submit_group_daily_proof_atomic", "web_opt_in_completed")) else "fail")),
+              ("تحقق google_group_joined وweb_opt_in_completed داخل submit_group_daily_proof_atomic", "superseded" if m025_core_applied else ("unknown" if not func_defs_available("submit_group_daily_proof_atomic") else ("pass" if (any_func_def_contains("submit_group_daily_proof_atomic", "google_group_joined") and any_func_def_contains("submit_group_daily_proof_atomic", "web_opt_in_completed")) else "fail"))),
           ]
           results.append(("011", "011_testhub_audit_hardening.sql", *evaluate_checks(c011)))
 
           # 012
           c012 = [
               ("تحقق EXISTS من public.users داخل is_user_active_account", "unknown" if not func_defs_available("is_user_active_account") else ("pass" if any_func_def_contains("is_user_active_account", "FROM public.users") else "fail")),
-              ("تحقق ends_at داخل is_group_active", "superseded" if m013_core_applied else ("unknown" if not func_defs_available("is_group_active") else ("pass" if any_func_def_contains("is_group_active", "ends_at") else "fail"))),
-              ("تحديث trg_group_daily_proofs_guard (تقييد التجاوز/الحرس)", "superseded" if m013_core_applied else ("pass" if (has_trigger("group_daily_proofs", "trg_group_daily_proofs_guard") and any_trigger_def_contains("trg_group_daily_proofs_guard", "group_daily_proofs")) else "fail")),
+              ("تحقق ends_at داخل is_group_active", "superseded" if (m013_core_applied or m025_core_applied) else ("unknown" if not func_defs_available("is_group_active") else ("pass" if any_func_def_contains("is_group_active", "ends_at") else "fail"))),
+              ("تحديث trg_group_daily_proofs_guard (تقييد التجاوز/الحرس)", "superseded" if (m013_core_applied or m025_core_applied) else ("pass" if (has_trigger("group_daily_proofs", "trg_group_daily_proofs_guard") and any_trigger_def_contains("trg_group_daily_proofs_guard", "group_daily_proofs")) else "fail")),
           ]
           results.append(("012", "012_testhub_account_and_proof_guards_fix.sql", *evaluate_checks(c012)))
 
@@ -652,10 +696,10 @@ jobs:
           credit_fns = funcs_by_name.get("credit_expired_pending_group_proofs_atomic", [])
           credit_revoked = bool(credit_fns) and all((fn.get("anon_exec") is False and fn.get("authenticated_exec") is False) for fn in credit_fns)
           c013 = [
-              ("دوال is_group_active_text وis_group_before_cleanup", "pass" if (has_func("is_group_active_text") and has_func("is_group_before_cleanup")) else "fail"),
-              ("سحب EXECUTE عن anon/authenticated لـ credit_expired_pending_group_proofs_atomic", "pass" if credit_revoked else "fail"),
-              ("سياسة testhub_group_proofs_insert_member على storage.objects", "pass" if has_policy("storage", "objects", "testhub_group_proofs_insert_member") else "fail"),
-              ("متغير testhub.internal_proof_rpc في submit_group_daily_proof_atomic وtrg_group_daily_proofs_guard", "unknown" if not func_defs_available("submit_group_daily_proof_atomic") else ("pass" if (any_func_def_contains("submit_group_daily_proof_atomic", "testhub.internal_proof_rpc") and any_trigger_def_contains("trg_group_daily_proofs_guard", "guard_group_daily_proofs")) else "fail")),
+              ("دوال is_group_active_text وis_group_before_cleanup", "superseded" if m025_core_applied else ("pass" if (has_func("is_group_active_text") and has_func("is_group_before_cleanup")) else "fail")),
+              ("سحب EXECUTE عن anon/authenticated لـ credit_expired_pending_group_proofs_atomic", "superseded" if m025_core_applied else ("pass" if credit_revoked else "fail")),
+              ("سياسة testhub_group_proofs_insert_member على storage.objects", "superseded" if m025_core_applied else ("pass" if has_policy("storage", "objects", "testhub_group_proofs_insert_member") else "fail")),
+              ("متغير testhub.internal_proof_rpc في submit_group_daily_proof_atomic وtrg_group_daily_proofs_guard", "superseded" if m025_core_applied else ("unknown" if not func_defs_available("submit_group_daily_proof_atomic") else ("pass" if (any_func_def_contains("submit_group_daily_proof_atomic", "testhub.internal_proof_rpc") and any_trigger_def_contains("trg_group_daily_proofs_guard", "guard_group_daily_proofs")) else "fail"))),
           ]
           results.append(("013", "013_testhub_proof_security_and_fail_closed_fix.sql", *evaluate_checks(c013)))
 
@@ -670,17 +714,17 @@ jobs:
 
           # 015
           c015 = [
-              ("إزالة القيود الفريدة uq_group_members_group_uid وuq_group_apps_group_owner", "pass" if (not has_constraint("group_members", "uq_group_members_group_uid") and not has_constraint("group_apps", "uq_group_apps_group_owner") and has_table("group_members")) else "fail"),
-              ("الفهارس غير الفريدة idx_group_members_group_uid وidx_group_apps_group_owner", "pass" if ("idx_group_members_group_uid" in indexes_set and "idx_group_apps_group_owner" in indexes_set) else "fail"),
-              ("المشغلات trg_group_apps_before_insert و*_member_integrity وtrg_group_members_after_delete_cleanup", "pass" if all(has_trigger(t, tr) for t, tr in [("group_apps", "trg_group_apps_before_insert"), ("group_app_tasks", "trg_group_app_tasks_member_integrity"), ("group_daily_proofs", "trg_group_daily_proofs_member_integrity"), ("group_private_messages", "trg_group_private_messages_member_integrity"), ("group_members", "trg_group_members_after_delete_cleanup")]) else "fail"),
+              ("إزالة القيود الفريدة uq_group_members_group_uid وuq_group_apps_group_owner", "superseded" if m025_core_applied else ("pass" if (not has_constraint("group_members", "uq_group_members_group_uid") and not has_constraint("group_apps", "uq_group_apps_group_owner") and has_table("group_members")) else "fail")),
+              ("الفهارس غير الفريدة idx_group_members_group_uid وidx_group_apps_group_owner", "superseded" if m025_core_applied else ("pass" if ("idx_group_members_group_uid" in indexes_set and "idx_group_apps_group_owner" in indexes_set) else "fail")),
+              ("المشغلات trg_group_apps_before_insert و*_member_integrity وtrg_group_members_after_delete_cleanup", "superseded" if m025_core_applied else ("pass" if all(has_trigger(t, tr) for t, tr in [("group_apps", "trg_group_apps_before_insert"), ("group_app_tasks", "trg_group_app_tasks_member_integrity"), ("group_daily_proofs", "trg_group_daily_proofs_member_integrity"), ("group_private_messages", "trg_group_private_messages_member_integrity"), ("group_members", "trg_group_members_after_delete_cleanup")]) else "fail")),
           ]
           results.append(("015", "015_testhub_admin_multi_app_in_group.sql", *evaluate_checks(c015)))
 
           # 016
           c016 = [
               ("دالتا reconcile_firebase_uid_by_verified_email وadmin_get_all_cards", "pass" if (has_func("reconcile_firebase_uid_by_verified_email") and has_func("admin_get_all_cards")) else "fail"),
-              ("إرجاع group_id في get_public_active_groups", "unknown" if not func_defs_available("get_public_active_groups") else ("pass" if any_func_def_contains("get_public_active_groups", "group_id") else "fail")),
-              ("وجود مشغلات الحرس trg_group_app_tasks_guard وtrg_group_daily_proofs_guard", "pass" if (has_trigger("group_app_tasks", "trg_group_app_tasks_guard") and has_trigger("group_daily_proofs", "trg_group_daily_proofs_guard")) else "fail"),
+              ("إرجاع group_id في get_public_active_groups", "superseded" if m025_core_applied else ("unknown" if not func_defs_available("get_public_active_groups") else ("pass" if any_func_def_contains("get_public_active_groups", "group_id") else "fail"))),
+              ("وجود مشغلات الحرس trg_group_app_tasks_guard وtrg_group_daily_proofs_guard", "superseded" if m025_core_applied else ("pass" if (has_trigger("group_app_tasks", "trg_group_app_tasks_guard") and has_trigger("group_daily_proofs", "trg_group_daily_proofs_guard")) else "fail")),
           ]
           results.append(("016", "016_testhub_firebase_uid_reconcile_and_admin_cards.sql", *evaluate_checks(c016)))
 
@@ -710,10 +754,10 @@ jobs:
           legacy_zero = bool(present_legacy_cnts) and all(v == 0 for v in present_legacy_cnts)
           legacy_has_rows = any(v > 0 for v in present_legacy_cnts)
           c018 = [
-              ("وجود مخطط backup_legacy_20261204", "pass" if "backup_legacy_20261204" in schemas else "fail"),
-              ("جداول النسخ الاحتياطي داخل backup_legacy_20261204", "pass" if ("backup_legacy_20261204" in schemas and all(has_table(t, "backup_legacy_20261204") for t in expected_bkp)) else "fail"),
-              ("دالتا get_legacy_cleanup_preview وrestore_legacy_testhub_snapshot", "pass" if (has_func("get_legacy_cleanup_preview") and has_func("restore_legacy_testhub_snapshot")) else "fail"),
-              ("تصفير جداول المجموعات القديمة بعد النسخ الاحتياطي", "unknown" if not present_legacy_cnts else ("pass" if ("backup_legacy_20261204" in schemas and legacy_zero and not legacy_has_rows) else "fail")),
+              ("وجود مخطط backup_legacy_20261204", "superseded" if m025_core_applied else ("pass" if "backup_legacy_20261204" in schemas else "fail")),
+              ("جداول النسخ الاحتياطي داخل backup_legacy_20261204", "superseded" if m025_core_applied else ("pass" if ("backup_legacy_20261204" in schemas and all(has_table(t, "backup_legacy_20261204") for t in expected_bkp)) else "fail")),
+              ("دالتا get_legacy_cleanup_preview وrestore_legacy_testhub_snapshot", "superseded" if m025_core_applied else ("pass" if (has_func("get_legacy_cleanup_preview") and has_func("restore_legacy_testhub_snapshot")) else "fail")),
+              ("تصفير جداول المجموعات القديمة بعد النسخ الاحتياطي", "superseded" if m025_core_applied else ("unknown" if not present_legacy_cnts else ("pass" if ("backup_legacy_20261204" in schemas and legacy_zero and not legacy_has_rows) else "fail"))),
           ]
           results.append(("018", "018_testhub_safe_legacy_backup_and_cleanup.sql", *evaluate_checks(c018)))
 
@@ -722,18 +766,19 @@ jobs:
               ("دالة admin_update_user_governance", "pass" if has_func("admin_update_user_governance") else "fail"),
               ("دالة has_staff_permission", "pass" if has_func("has_staff_permission") else "fail"),
               ("دالة publish_individual_card_atomic", "pass" if has_func("publish_individual_card_atomic") else "fail"),
-              ("إصلاح delete_card_with_cascade_atomic لاستخدام app_id دون my_app_id", "unknown" if (not has_func("delete_card_with_cascade_atomic") or not func_defs_available("delete_card_with_cascade_atomic")) else ("pass" if (any_func_def_contains("delete_card_with_cascade_atomic", "app_id") and not any_func_def_contains("delete_card_with_cascade_atomic", "my_app_id")) else "fail")),
+              ("إصلاح delete_card_with_cascade_atomic لاستخدام app_id دون my_app_id", "superseded" if m025_core_applied else ("unknown" if (not has_func("delete_card_with_cascade_atomic") or not func_defs_available("delete_card_with_cascade_atomic")) else ("pass" if (any_func_def_contains("delete_card_with_cascade_atomic", "app_id") and not any_func_def_contains("delete_card_with_cascade_atomic", "my_app_id")) else "fail"))),
               ("إصلاح reconcile_firebase_uid_by_verified_email", "pass" if has_func("reconcile_firebase_uid_by_verified_email") else "fail"),
               ("حاوية proofs الخاصة (public=false) وسياساتها", "unknown" if not storage_buckets_readable else ("pass" if (str(buckets.get("proofs", {}).get("public", "")).lower() in ("false", "f") and all(has_policy("storage", "objects", p) for p in ["testhub_proofs_private_select", "testhub_proofs_private_insert", "testhub_proofs_private_delete"])) else "fail")),
           ]
           results.append(("019", "019_testhub_complete_missing_schema_and_rpcs.sql", *evaluate_checks(c019)))
 
           # 020 (14 core + individual star tables, indexes, RLS, Realtime)
-          m020_tables = [
-              "users", "cards", "exchange_requests", "shared_sessions", "daily_proofs", "reviews", "notifications",
+          m020_tables_active = [
+              "users", "cards", "reviews", "notifications",
               "star_system_settings", "user_wallets", "individual_test_tasks", "individual_proofs",
               "individual_proof_attempts", "star_transactions", "star_transfers", "user_violations", "admin_audit_logs"
           ]
+          m020_tables = m020_tables_active if m025_core_applied else m020_tables_active + ["exchange_requests", "shared_sessions", "daily_proofs"]
           c020 = [
               ("وجود الجداول الأساسية وجداول نظام النجوم الفردي", "pass" if all(has_table(t) for t in m020_tables) else "fail"),
               ("تفعيل RLS على جداول النجوم والمهام الفردية", "pass" if all(rls_map.get(t, {}).get("rls_enabled") is True for t in ["star_system_settings", "user_wallets", "individual_test_tasks", "individual_proofs", "star_transactions", "star_transfers", "user_violations", "admin_audit_logs"]) else "fail"),
@@ -741,6 +786,79 @@ jobs:
               ("عضوية جداول نظام النجوم في supabase_realtime", "pass" if all(t in realtime_map for t in ["user_wallets", "individual_test_tasks", "individual_proofs", "star_transactions", "star_transfers", "user_violations", "star_system_settings"]) else "fail"),
           ]
           results.append(("020", "020_testhub_missing_tables_indexes_and_rls.sql", *evaluate_checks(c020)))
+
+          # 021 (UID-First Identity Hardening)
+          c021 = [
+              ("مخطط النسخ الاحتياطي backup_identity_hardening_20261205", "superseded" if m025_core_applied else ("pass" if "backup_identity_hardening_20261205" in schemas else "fail")),
+              ("دالة المزامنة الحذرة sync_verified_user_profile_atomic", "pass" if has_func("sync_verified_user_profile_atomic") else "fail"),
+              ("دوال الاستعادة القديمة admin_inspect_identity_conflicts وadmin_restore_identity_snapshot_20261205", "superseded" if m025_core_applied else ("pass" if (has_func("admin_inspect_identity_conflicts") and has_func("admin_restore_identity_snapshot_20261205")) else "fail")),
+              ("فهرس البريد الفريد idx_users_email_unique", "pass" if "idx_users_email_unique" in indexes_set else "fail"),
+              ("فحص IDENTITY_EMAIL_CONFLICT داخل publish_individual_card_atomic", "unknown" if not func_defs_available("publish_individual_card_atomic") else ("pass" if any_func_def_contains("publish_individual_card_atomic", "IDENTITY_EMAIL_CONFLICT") else "fail")),
+          ]
+          results.append(("021", "021_testhub_uid_identity_hardening.sql", *evaluate_checks(c021)))
+
+          # 022 (Identity Mapping)
+          c022 = [
+              ("جدول public.user_identity_mappings مع تفعيل RLS", "pass" if (has_table("user_identity_mappings") and rls_map.get("user_identity_mappings", {}).get("rls_enabled") is True) else "fail"),
+              ("فهرس uidx_user_identity_mappings_user_id", "pass" if "uidx_user_identity_mappings_user_id" in indexes_set else "fail"),
+              ("توجيه public.firebase_uid() عبر user_identity_mappings", "unknown" if not func_defs_available("firebase_uid") else ("pass" if any_func_def_contains("firebase_uid", "user_identity_mappings") else "fail")),
+              ("دالة admin_link_identity", "pass" if has_func("admin_link_identity") else "fail"),
+          ]
+          results.append(("022", "022_testhub_identity_mapping.sql", *evaluate_checks(c022)))
+
+          # 023 (Secure Atomic Recovery)
+          c023 = [
+              ("جدول public.admin_recovery_keys مع تفعيل RLS", "pass" if (has_table("admin_recovery_keys") and rls_map.get("admin_recovery_keys", {}).get("rls_enabled") is True) else "fail"),
+              ("دالة public.secure_link_admin_identity(text, text)", "pass" if has_func("secure_link_admin_identity") else "fail"),
+          ]
+          results.append(("023", "20261206000023_testhub_secure_atomic_recovery.sql", *evaluate_checks(c023)))
+
+          # 024 (Identity Mapping, Recovery RPC & Diagnostic Hardening)
+          sec_link_fns = funcs_by_name.get("secure_link_admin_identity", [])
+          sec_link_restricted = bool(sec_link_fns) and all(
+              fn.get("public_exec") is False
+              and fn.get("anon_exec") is False
+              and fn.get("authenticated_exec") is False
+              and fn.get("service_role_exec") is True
+              for fn in sec_link_fns
+          )
+          c024 = [
+              ("دعم user_id مع user_identity_mappings في public.firebase_uid()", "unknown" if not func_defs_available("firebase_uid") else ("pass" if (any_func_def_contains("firebase_uid", "user_identity_mappings") and any_func_def_contains("firebase_uid", "user_id")) else "fail")),
+              ("حصر EXECUTE على secure_link_admin_identity في service_role ومنع authenticated/anon/PUBLIC", "pass" if sec_link_restricted else "fail"),
+              ("إدراج extensions ضمن search_path لدالة secure_link_admin_identity", "pass" if has_func_config("secure_link_admin_identity", "extensions") else "fail"),
+              ("دالة الفحص القرائي admin_audit_identity_and_storage_summary", "pass" if has_func("admin_audit_identity_and_storage_summary") else "fail"),
+          ]
+          results.append(("024", "20261206000024_testhub_identity_and_recovery_hardening.sql", *evaluate_checks(c024)))
+
+          # 025 (Clean Individual Star System Rebuild)
+          legacy_tables_11 = [
+              "test_groups", "group_members", "group_apps", "group_app_tasks",
+              "group_daily_proofs", "group_daily_proof_attempts", "group_private_messages",
+              "exchange_requests", "shared_sessions", "daily_proofs", "app_fingerprints"
+          ]
+          purge_fns = funcs_by_name.get("admin_purge_legacy_trial_data_for_clean_rebuild", [])
+          purge_fn_restricted = bool(purge_fns) and all(
+              fn.get("public_exec") is False
+              and fn.get("anon_exec") is False
+              and fn.get("authenticated_exec") is False
+              and fn.get("service_role_exec") is True
+              for fn in purge_fns
+          )
+          c025 = [
+              ("إسقاط جميع جداول المجموعات والتبادل القديمة الـ 11", "pass" if not any(has_table(t) for t in legacy_tables_11) else "fail"),
+              ("إزالة group_card_frame وgroup_name_badge مع إبقاء announcement_marquee", "unknown" if not has_ui_tbl else ("pass" if ("announcement_marquee" in ui_settings_ids and "group_card_frame" not in ui_settings_ids and "group_name_badge" not in ui_settings_ids) else "fail")),
+              ("إسقاط مخططات النسخ التجريبية backup_legacy_20261204 وbackup_identity_hardening_20261205", "pass" if ("backup_legacy_20261204" not in schemas and "backup_identity_hardening_20261205" not in schemas) else "fail"),
+              ("تحديث delete_card_with_cascade_atomic بدون أي مرجع لـ group_members", "unknown" if (not has_func("delete_card_with_cascade_atomic") or not func_defs_available("delete_card_with_cascade_atomic")) else ("pass" if (not any_func_def_contains("delete_card_with_cascade_atomic", "group_members")) else "fail")),
+              ("حصر EXECUTE على admin_purge_legacy_trial_data_for_clean_rebuild في service_role فقط", "pass" if purge_fn_restricted else "fail"),
+          ]
+          results.append(("025", "20261206000025_testhub_clean_individual_rebuild.sql", *evaluate_checks(c025)))
+
+          id_storage_audit = data.get("identity_and_storage_audit", {}) or {}
+          dup_email_rows = parse_xml_rows(id_storage_audit.get("duplicate_emails_xml"))
+          admin_account_rows = parse_xml_rows(id_storage_audit.get("admin_accounts_xml"))
+          recovery_status_rows = parse_xml_rows(id_storage_audit.get("recovery_keys_status_xml"))
+          storage_obj_rows = parse_xml_rows(id_storage_audit.get("storage_objects_summary_xml"))
+          unreferenced_obj_rows = parse_xml_rows(id_storage_audit.get("unreferenced_storage_summary_xml"))
 
           # Static + Live check of delete_card_with_cascade_atomic (app_id vs my_app_id)
           m017_path = "supabase/migrations/017_testhub_individual_star_system.sql"
@@ -762,7 +880,7 @@ jobs:
           m018_deletes = re.findall(r"DELETE\s+FROM\s+[\s\S]*?;", m018_txt, flags=re.IGNORECASE)
 
           lines = []
-          lines.append("# تقرير الفحص الشامل للقراءة فقط لقاعدة بيانات Supabase (001–020)")
+          lines.append("# تقرير الفحص الشامل للقراءة فقط لقاعدة بيانات Supabase (001–025)")
           lines.append("")
           lines.append("> **تأكيد الأمان:** نُفّذ هذا الفحص عبر استعلام `SELECT` فقط على `SUPABASE_DB_URL` (IPv4 Session Pooler) دون أي تعديل على الجداول أو الدوال أو السياسات أو البيانات أو سجل الترحيلات.")
           lines.append("")
@@ -789,7 +907,7 @@ jobs:
               lines.append("- الصفوف المسجلة: **0 (فارغ أو الجدول غير موجود)**")
           lines.append("")
 
-          lines.append("## 3. جدول مطابقة الترحيلات (`001` إلى `020`)")
+          lines.append("## 3. جدول مطابقة الترحيلات (`001` إلى `025`)")
           lines.append("")
           lines.append("| الترحيل | الملف | التصنيف | الأدلة المثبتة / النواقص |")
           lines.append("| --- | --- | --- | --- |")
@@ -830,6 +948,12 @@ jobs:
           lines.append("| الدالة | الحالة | المعاملات | `SECURITY DEFINER` | `PUBLIC` | `anon` | `authenticated` | `service_role` | `proacl` |")
           lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
           target_priv_funcs = [
+              "firebase_uid",
+              "sync_verified_user_profile_atomic",
+              "admin_link_identity",
+              "secure_link_admin_identity",
+              "admin_purge_legacy_trial_data_for_clean_rebuild",
+              "admin_audit_identity_and_storage_summary",
               "publish_individual_card_atomic",
               "admin_update_user_governance",
               "has_staff_permission",
@@ -1012,19 +1136,43 @@ jobs:
               lines.append("- الجدول موجود لكنه فارغ (0 صفوف)")
           lines.append("")
 
+          lines.append("## 10. تدقيق الهوية والتعافي والتخزين السحابي (`021`–`025`)")
+          lines.append(f"- البريد المكرر المطبّع في `public.users`: **{len(dup_email_rows)}**")
+          for dr in dup_email_rows:
+              lines.append(f"  - `{dr.get('norm_email')}` (count={dr.get('cnt')})")
+          lines.append(f"- حسابات الأدمن (`is_admin = true`): **{len(admin_account_rows)}**")
+          for ar in admin_account_rows:
+              lines.append(f"  - `id={ar.get('id')}` | `email={ar.get('email')}` | `verified={ar.get('is_email_verified')}` | `banned={ar.get('is_banned')}`")
+          lines.append(f"- عدد روابط الهوية `public.user_identity_mappings`: **{counts.get('public.user_identity_mappings', 'غير موجود')}**")
+          if recovery_status_rows:
+              rs = recovery_status_rows[0]
+              lines.append(f"- مفاتيح الاسترداد `public.admin_recovery_keys`: total=`{rs.get('total')}`, active=`{rs.get('active_unconsumed')}`, consumed=`{rs.get('consumed')}`, expired=`{rs.get('expired_unconsumed')}`")
+          else:
+              lines.append("- مفاتيح الاسترداد `public.admin_recovery_keys`: غير موجود أو فارغ")
+          if storage_obj_rows:
+              lines.append("- إجمالي كائنات Storage:")
+              for sr in storage_obj_rows:
+                  lines.append(f"  - `{sr.get('bucket_id')}`: objects=`{sr.get('obj_count')}`, bytes=`{sr.get('total_bytes')}`")
+          if unreferenced_obj_rows:
+              lines.append("- كائنات Storage غير المشار إليها (حصر فقط بدون حذف):")
+              for ur in unreferenced_obj_rows:
+                  lines.append(f"  - `{ur.get('bucket_id')}`: unreferenced=`{ur.get('unreferenced_count')}`")
+          lines.append("")
+
           report_md = "\n".join(lines)
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_path:
               with open(summary_path, "a", encoding="utf-8") as sf:
                   sf.write(report_md + "\n")
 
-          print("=== Audit Summary (001-020) ===")
+          print("=== Audit Summary (001-025) ===")
           for num, fname, verdict, *_ in results:
               print(f"{num} ({fname}): {verdict}")
           print(f"app_ui_settings_ids={sorted(ui_settings_ids)}")
           print(f"publish_individual_card_atomic exists={has_func('publish_individual_card_atomic')}, admin_update_user_governance exists={has_func('admin_update_user_governance')}")
           print(f"delete_card_with_cascade_atomic exists={has_del_fn}, live_uses_app_id={live_del_uses_gm_app_id}, live_has_my_app_id={live_del_has_my_app_id}")
           print(f"backup_legacy_20261204 exists={'backup_legacy_20261204' in schemas}, schema_migrations_rows={len(mig_rows)}")
+          print(f"duplicate_emails={len(dup_email_rows)}, admin_accounts={len(admin_account_rows)}, secure_link_restricted={sec_link_restricted}")
           PYAUDIT
 
       - name: Clean temporary audit files

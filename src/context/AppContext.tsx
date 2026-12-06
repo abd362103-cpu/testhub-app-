@@ -52,6 +52,7 @@ import {
   CREATE_CARD_STAGE_LABELS,
   isIdentityConflictError,
   syncSupabaseRealtimeAuth,
+  getEffectiveSessionUserId,
 } from '../services/supabase';
 
 const DEFAULT_AVATAR =
@@ -465,10 +466,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       !currentUser ||
       !currentUser.isEmailVerified ||
       !activeFbUid ||
-      activeFbUid !== currentUser.id ||
+      syncedFbUidRef.current !== activeFbUid ||
       syncedUserUidRef.current !== currentUser.id
     ) {
-      if (currentUser && (!activeFbUid || syncedUserUidRef.current !== currentUser.id)) {
+      if (
+        currentUser &&
+        (!activeFbUid ||
+          syncedFbUidRef.current !== activeFbUid ||
+          syncedUserUidRef.current !== currentUser.id)
+      ) {
         addToast(
           'مطلوب إتمام التحقق من الهوية',
           'يرجى انتظار اكتمال مزامنة الحساب مع قاعدة البيانات أو إعادة تسجيل الدخول قبل نشر التطبيق.',
@@ -522,6 +528,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const pendingAuthSyncUserRef = useRef<FirebaseUser | null>(null);
   const authSyncRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncedUserUidRef = useRef<string | null>(null);
+  const syncedFbUidRef = useRef<string | null>(null);
   const refreshIndividualTestingStateRef = useRef<(() => Promise<void>) | null>(null);
 
   const isConnectivitySyncError = (err: unknown): boolean => {
@@ -583,8 +590,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         email: synced.email || resolvedEmail,
       };
       clearUserPreviewCache(finalUser.id);
+      syncedFbUidRef.current = fbUser.uid;
       syncedUserUidRef.current = finalUser.id;
-      const authSync = await syncSupabaseRealtimeAuth({ expectedUid: finalUser.id });
+      const authSync = await syncSupabaseRealtimeAuth({ expectedUid: fbUser.uid });
       if (cancelled || gen !== authGenRef.current) return;
       setCurrentUser((prev) => (isSameUserAccount(prev, finalUser) ? prev : finalUser));
       setAuthFeedback((prev) => (prev?.type === 'warning' ? null : prev));
@@ -621,6 +629,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (isIdentityConflictError(err)) {
           clearUserPreviewCache(fbUser.uid);
           pendingAuthSyncUserRef.current = null;
+          syncedFbUidRef.current = null;
           syncedUserUidRef.current = null;
           supabaseData.resetClientSessionState();
           resetIndividualStarState();
@@ -639,7 +648,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (isConnectivitySyncError(err)) {
           pendingAuthSyncUserRef.current = fbUser;
           console.warn('Auth listener transient connectivity sync warning:', err);
-          setCurrentUser((prev) => (prev && prev.id === fbUser.uid ? prev : null));
+          setCurrentUser((prev) =>
+            prev && (prev.id === fbUser.uid || syncedFbUidRef.current === fbUser.uid) ? prev : null
+          );
           setAuthFeedback({ type: 'warning', message: msg });
           addToast('تعذر الاتصال مؤقتاً', msg, 'warning');
           if (
@@ -665,6 +676,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         clearUserPreviewCache(fbUser.uid);
         pendingAuthSyncUserRef.current = null;
+        syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
         resetIndividualStarState();
         await syncSupabaseRealtimeAuth({ clear: true });
@@ -692,6 +704,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           currentUserRef.current?.id || pendingAuthSyncUserRef.current?.uid || null
         );
         pendingAuthSyncUserRef.current = null;
+        syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
 
         if (!hadPriorUserSession) {
@@ -712,8 +725,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const gen = ++authGenRef.current;
+      const isDifferentFirebaseUser = Boolean(
+        syncedFbUidRef.current && syncedFbUidRef.current !== fbUser.uid
+      );
+      syncedFbUidRef.current = null;
       syncedUserUidRef.current = null;
-      if (currentUserRef.current && currentUserRef.current.id !== fbUser.uid) {
+      if (isDifferentFirebaseUser || (!syncedFbUidRef.current && currentUserRef.current && currentUserRef.current.id !== fbUser.uid && getEffectiveSessionUserId(fbUser.uid) !== currentUserRef.current.id)) {
         setCurrentUser(null);
       }
 
@@ -753,14 +770,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (cancelled) return;
       const genAtStart = authGenRef.current;
       if (!fbUser || !fbUser.emailVerified) {
+        syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
         await syncSupabaseRealtimeAuth({ clear: true });
         return;
       }
       const res = await syncSupabaseRealtimeAuth({ expectedUid: fbUser.uid });
       if (!cancelled && genAtStart === authGenRef.current && res.authenticated) {
+        const targetProfileId =
+          getEffectiveSessionUserId(fbUser.uid) || currentUserRef.current?.id || fbUser.uid;
         void supabaseData
-          .getUserProfile(fbUser.uid)
+          .getUserProfile(targetProfileId)
           .then((fresh) => {
             if (!fresh || cancelled || genAtStart !== authGenRef.current) return;
             clearUserPreviewCache(fresh.id);
@@ -907,7 +927,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!uid || !currentUserRef.current?.isEmailVerified || currentUserRef.current?.isBanned) {
       return;
     }
-    if (!auth?.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) {
+    if (
+      !auth?.currentUser ||
+      !auth.currentUser.emailVerified ||
+      syncedFbUidRef.current !== auth.currentUser.uid ||
+      syncedUserUidRef.current !== uid
+    ) {
       return;
     }
     if (inFlightIndividualRefreshRef.current) {
@@ -1286,8 +1311,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setPendingRegisterEmail('');
       setAuthFeedback(null);
       clearUserPreviewCache(finalUser.id);
+      const activeFbUid = auth?.currentUser?.uid || finalUser.id;
+      syncedFbUidRef.current = auth?.currentUser?.uid || null;
       syncedUserUidRef.current = finalUser.id;
-      await syncSupabaseRealtimeAuth({ expectedUid: finalUser.id });
+      await syncSupabaseRealtimeAuth({ expectedUid: activeFbUid });
       setCurrentUser(finalUser);
       setIsAuthModalOpen(false);
       void refreshIndividualTestingState();
@@ -1305,6 +1332,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return true;
     } catch (err: unknown) {
       if (isIdentityConflictError(err)) {
+        syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
         supabaseData.resetClientSessionState();
         resetIndividualStarState();
@@ -1351,8 +1379,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPendingRegisterEmail('');
         setAuthFeedback(null);
         clearUserPreviewCache(finalUser.id);
+        const activeFbUid = auth?.currentUser?.uid || finalUser.id;
+        syncedFbUidRef.current = auth?.currentUser?.uid || null;
         syncedUserUidRef.current = finalUser.id;
-        await syncSupabaseRealtimeAuth({ expectedUid: finalUser.id });
+        await syncSupabaseRealtimeAuth({ expectedUid: activeFbUid });
         setCurrentUser(finalUser);
         setIsAuthModalOpen(false);
         void refreshIndividualTestingState();
@@ -1383,6 +1413,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return false;
     } catch (err: unknown) {
       if (isIdentityConflictError(err)) {
+        syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
         supabaseData.resetClientSessionState();
         resetIndividualStarState();
@@ -1501,8 +1532,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setPendingRegisterEmail('');
       setAuthFeedback(null);
       clearUserPreviewCache(finalUser.id);
+      const activeFbUid = auth?.currentUser?.uid || finalUser.id;
+      syncedFbUidRef.current = auth?.currentUser?.uid || null;
       syncedUserUidRef.current = finalUser.id;
-      await syncSupabaseRealtimeAuth({ expectedUid: finalUser.id });
+      await syncSupabaseRealtimeAuth({ expectedUid: activeFbUid });
       setCurrentUser(finalUser);
       setIsAuthModalOpen(false);
       void refreshIndividualTestingState();
@@ -1519,6 +1552,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     } catch (err: unknown) {
       if (isIdentityConflictError(err)) {
+        syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
         supabaseData.resetClientSessionState();
         resetIndividualStarState();
@@ -1537,6 +1571,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clearUserPreviewCache();
     authGenRef.current += 1;
     authListenerSeqRef.current += 1;
+    syncedFbUidRef.current = null;
+    syncedUserUidRef.current = null;
     try {
       await syncSupabaseRealtimeAuth({ clear: true });
       await firebaseAuthService.logout();
@@ -1585,7 +1621,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     }
     const activeFbUid = auth?.currentUser?.uid || null;
-    if (!activeFbUid || activeFbUid !== currentUser.id || syncedUserUidRef.current !== currentUser.id) {
+    if (
+      !activeFbUid ||
+      syncedFbUidRef.current !== activeFbUid ||
+      syncedUserUidRef.current !== currentUser.id
+    ) {
       setIsAuthModalOpen(true);
       throw new CreateCardDiagnosticException({
         category: 'identity_conflict',
@@ -1593,7 +1633,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         stageLabel: CREATE_CARD_STAGE_LABELS.validation,
         userMessage:
           'تعذر التحقق من تطابق هوية الحساب مع قاعدة البيانات. يرجى تسجيل الدخول بالحساب الصحيح وإتمام المزامنة قبل نشر التطبيق.',
-        technicalReason: `Identity sync mismatch (currentUser=${currentUser.id}, fbUid=${activeFbUid}, syncedUid=${syncedUserUidRef.current})`,
+        technicalReason: `Identity sync mismatch (currentUser=${currentUser.id}, fbUid=${activeFbUid}, syncedFbUid=${syncedFbUidRef.current}, syncedUid=${syncedUserUidRef.current})`,
         recommendedAction: 'أعد تسجيل الدخول بالحساب الأصلي المرتبط ببريدك ثم أعد المحاولة.',
         errorCode: 'IDENTITY_SYNC_REQUIRED',
         timestamp: new Date().toISOString(),

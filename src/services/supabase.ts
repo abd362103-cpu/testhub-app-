@@ -250,6 +250,39 @@ export const supabase = createClient(
 
 let lastRealtimeAuthUid: string | null = null;
 let lastRealtimeAuthToken: string | null = null;
+let resolvedSessionIdentity: { fbUid: string; dbUserId: string } | null = null;
+
+export function setResolvedSessionIdentity(fbUid: string, dbUserId: string): void {
+  const cleanFb = (fbUid || '').trim();
+  const cleanDb = (dbUserId || '').trim();
+  if (!cleanFb || !cleanDb) return;
+  resolvedSessionIdentity = { fbUid: cleanFb, dbUserId: cleanDb };
+}
+
+export function clearResolvedSessionIdentity(): void {
+  resolvedSessionIdentity = null;
+}
+
+export function getEffectiveSessionUserId(fallbackFbUid?: string | null): string | null {
+  const activeFbUid = (fallbackFbUid ?? auth?.currentUser?.uid ?? '').trim();
+  if (!activeFbUid) return null;
+  if (resolvedSessionIdentity && resolvedSessionIdentity.fbUid === activeFbUid) {
+    return resolvedSessionIdentity.dbUserId;
+  }
+  return activeFbUid;
+}
+
+export function isCurrentEffectiveUserId(targetUserId?: string | null): boolean {
+  const cleanTarget = (targetUserId || '').trim();
+  const activeFbUid = (auth?.currentUser?.uid || '').trim();
+  if (!cleanTarget || !activeFbUid) return false;
+  if (cleanTarget === activeFbUid) return true;
+  return Boolean(
+    resolvedSessionIdentity &&
+      resolvedSessionIdentity.fbUid === activeFbUid &&
+      resolvedSessionIdentity.dbUserId === cleanTarget
+  );
+}
 
 /**
  * Synchronizes the verified Firebase ID token with Supabase Realtime WebSocket

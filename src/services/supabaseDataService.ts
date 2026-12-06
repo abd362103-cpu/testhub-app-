@@ -9,6 +9,10 @@ import {
   isIdentityConflictError,
   sanitizeDiagnosticText,
   syncSupabaseRealtimeAuth,
+  setResolvedSessionIdentity,
+  clearResolvedSessionIdentity,
+  getEffectiveSessionUserId,
+  isCurrentEffectiveUserId,
 } from './supabase';
 import { auth } from './firebase';
 import {
@@ -49,9 +53,9 @@ export const ANNOUNCEMENT_MARQUEE_MAX_LENGTH = 500;
 export const DEFAULT_ANNOUNCEMENT_MARQUEE_SETTINGS: AnnouncementMarqueeSettings = {
   isEnabled: false,
   text: '',
-  textColor: '#ffffff',
-  backgroundColor: '#172033',
-  borderColor: '#6366f1',
+  textColor: '#0f172a',
+  backgroundColor: '#facc15',
+  borderColor: '#eab308',
   borderWidth: 1,
   durationSeconds: 20,
 };
@@ -489,6 +493,7 @@ export interface SyncUserIdentityDeps {
     payload: ReturnType<typeof buildSafeSelfProfileUpdatePayload>
   ) => Promise<{ data: any; error: any }>;
   insertUser: (row: Record<string, any>) => Promise<{ data: any; error: any }>;
+  verifyMappedIdentity?: (fbUid: string, resolvedUserId: string) => Promise<boolean>;
 }
 
 export async function resolveAndSyncUserIdentity(
@@ -550,11 +555,25 @@ export async function resolveAndSyncUserIdentity(
 
   if (!rpcErr && rpcData) {
     const parsed = Array.isArray(rpcData) ? rpcData[0] : rpcData;
-    if (!parsed || String(parsed.id || '') !== cleanUid) {
+    const returnedId = String(parsed?.id || '').trim();
+    const returnedEmail = String(parsed?.email || '').trim().toLowerCase();
+    if (!parsed || !returnedId) {
       throw new IdentityConflictError(
         normalizedEmail,
-        'تعارض في هوية الحساب: معرّف السجل المرجع من قاعدة البيانات لا يطابق معرّف Firebase UID الحالي.'
+        'تعارض في هوية الحساب: معرّف السجل المرجع من قاعدة البيانات غير صالح أو مفقود.'
       );
+    }
+    if (returnedId !== cleanUid) {
+      const mappingVerified =
+        returnedEmail === normalizedEmail && deps.verifyMappedIdentity
+          ? await deps.verifyMappedIdentity(cleanUid, returnedId)
+          : false;
+      if (!mappingVerified) {
+        throw new IdentityConflictError(
+          normalizedEmail,
+          'تعارض في هوية الحساب: معرّف السجل المرجع من قاعدة البيانات لا يطابق معرّف Firebase UID الحالي دون ربط هوية موثق.'
+        );
+      }
     }
     return mapUserRow(parsed);
   }
@@ -861,7 +880,7 @@ export function mapWalletRow(raw: any): UserWallet {
   };
 }
 
-function mapTaskRow(raw: any): IndividualTestTask {
+export function mapTaskRow(raw: any): IndividualTestTask {
   return {
     id: String(raw.id),
     cardId: String(raw.card_id),
@@ -923,7 +942,7 @@ function mapProofAttemptRow(raw: any): IndividualProofAttempt {
   };
 }
 
-function mapProofRow(raw: any): IndividualProof {
+export function mapProofRow(raw: any): IndividualProof {
   return {
     id: String(raw.id),
     taskId: String(raw.task_id),
@@ -954,7 +973,7 @@ function mapProofRow(raw: any): IndividualProof {
   };
 }
 
-function mapTransactionRow(raw: any): StarTransaction {
+export function mapTransactionRow(raw: any): StarTransaction {
   return {
     id: String(raw.id),
     userId: String(raw.user_id),
@@ -974,7 +993,7 @@ function mapTransactionRow(raw: any): StarTransaction {
   };
 }
 
-function mapTransferRow(raw: any): StarTransfer {
+export function mapTransferRow(raw: any): StarTransfer {
   return {
     id: String(raw.id),
     fromUserId: String(raw.from_user_id),
@@ -992,7 +1011,7 @@ function mapTransferRow(raw: any): StarTransfer {
   };
 }
 
-function mapViolationRow(raw: any): UserViolation {
+export function mapViolationRow(raw: any): UserViolation {
   return {
     id: String(raw.id),
     userId: String(raw.user_id),
@@ -1037,6 +1056,7 @@ export class SupabaseDataService {
   private inFlightUserSyncs = new Map<string, Promise<UserAccount>>();
 
   public resetClientSessionState(): void {
+    clearResolvedSessionIdentity();
     this.usersCache = [];
     this.notificationsCache = [];
     this.inFlightUserSyncs.clear();
@@ -1199,11 +1219,26 @@ export class SupabaseDataService {
           supabase.from('users').update(payload).eq('id', uid).select('*').single(),
         insertUser: async (row) =>
           supabase.from('users').insert(row).select('*').single(),
+        verifyMappedIdentity: async (fbUid, resolvedUserId) => {
+          const { data, error } = await supabase
+            .from('user_identity_mappings')
+            .select('firebase_uid, user_id')
+            .eq('firebase_uid', fbUid)
+            .eq('user_id', resolvedUserId)
+            .maybeSingle();
+          return Boolean(
+            !error &&
+              data &&
+              String(data.firebase_uid || '').trim() === fbUid &&
+              String(data.user_id || '').trim() === resolvedUserId
+          );
+        },
       },
       account,
       hints
     );
 
+    setResolvedSessionIdentity(account.id, synced.id);
     this.upsertUserCache(synced);
     return synced;
   }
@@ -1256,7 +1291,7 @@ export class SupabaseDataService {
     if (
       !isSupabaseConfigured ||
       !userId ||
-      auth?.currentUser?.uid !== userId ||
+      !isCurrentEffectiveUserId(userId) ||
       !auth?.currentUser?.emailVerified
     ) {
       return () => {};
@@ -1519,7 +1554,10 @@ export class SupabaseDataService {
     }
 
     const cached = this.usersCache.find((u) => u.id === userId);
-    const resolvedEmail = email ?? cached?.email ?? auth?.currentUser?.email ?? '';
+    const verifiedFbEmail = isCurrentEffectiveUserId(userId)
+      ? (auth?.currentUser?.email || auth?.currentUser?.providerData?.[0]?.email || '').trim().toLowerCase()
+      : '';
+    const resolvedEmail = verifiedFbEmail || email || cached?.email || auth?.currentUser?.email || '';
     const resolvedVerified = cached?.isEmailVerified ?? Boolean(auth?.currentUser?.emailVerified);
 
     const { data: existingRow, error: existingErr } = await supabase
@@ -2015,7 +2053,7 @@ export class SupabaseDataService {
     if (
       !isSupabaseConfigured ||
       !userId ||
-      auth?.currentUser?.uid !== userId ||
+      !isCurrentEffectiveUserId(userId) ||
       !auth?.currentUser?.emailVerified
     ) {
       return () => {};
@@ -2158,7 +2196,7 @@ export class SupabaseDataService {
     if (
       !isSupabaseConfigured ||
       !userId ||
-      auth?.currentUser?.uid !== userId ||
+      !isCurrentEffectiveUserId(userId) ||
       !auth?.currentUser?.emailVerified
     ) {
       callback([]);
@@ -2219,7 +2257,7 @@ export class SupabaseDataService {
 
     void (async () => {
       try {
-        await syncSupabaseRealtimeAuth({ expectedUid: userId });
+        await syncSupabaseRealtimeAuth({ expectedUid: auth?.currentUser?.uid || userId });
         if (!active) return;
         const createdChannel = supabase
           .channel(`notifs-realtime-${userId}-${Math.random().toString(36).slice(2, 6)}`)
@@ -2302,8 +2340,7 @@ export class SupabaseDataService {
       throw new Error(formatSupabaseError(error, 'فشل إرسال الإشعار إلى الخادم.'));
     }
 
-    const currentUid = auth?.currentUser?.uid;
-    if (notif.recipientId === currentUid) {
+    if (isCurrentEffectiveUserId(notif.recipientId)) {
       this.notificationsCache = deduplicateById([created, ...this.notificationsCache]);
       this.notifyNotificationListeners(notif.recipientId);
       if (notif.playSound !== false) {
@@ -2380,7 +2417,7 @@ export class SupabaseDataService {
           border_width: clean.borderWidth,
           duration_seconds: clean.durationSeconds,
           updated_at: new Date().toISOString(),
-          updated_by: auth?.currentUser?.uid || null,
+          updated_by: getEffectiveSessionUserId() || auth?.currentUser?.uid || null,
         },
         { onConflict: 'id' }
       );

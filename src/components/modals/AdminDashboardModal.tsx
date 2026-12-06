@@ -23,7 +23,6 @@ import {
   BadgeCheck,
   ChevronDown,
   ChevronUp,
-  Download,
   Star,
 } from 'lucide-react';
 import { AppImage } from '../common/AppImage';
@@ -190,7 +189,6 @@ export const AdminDashboardModal: React.FC = () => {
     staffPermissions: StaffPermissions;
   } | null>(null);
   const [savingGovUserId, setSavingGovUserId] = useState<string | null>(null);
-  const [isDownloadingArchive, setIsDownloadingArchive] = useState(false);
 
   useEffect(() => {
     if (!isAdminDashboardOpen) {
@@ -289,37 +287,6 @@ export const AdminDashboardModal: React.FC = () => {
     [runAction, deleteTestCard]
   );
 
-  const handleDownloadProjectArchive = useCallback(async () => {
-    if (!isAdmin || isDownloadingArchive) return;
-    setIsDownloadingArchive(true);
-    try {
-      const response = await fetch(`/testhub-project-archive.zip?t=${Date.now()}`, {
-        cache: 'no-store',
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const blob = await response.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.download = 'testhub-project-archive.zip';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-    } catch {
-      const fallbackLink = document.createElement('a');
-      fallbackLink.href = '/testhub-project-archive.zip';
-      fallbackLink.download = 'testhub-project-archive.zip';
-      document.body.appendChild(fallbackLink);
-      fallbackLink.click();
-      fallbackLink.remove();
-    } finally {
-      setIsDownloadingArchive(false);
-    }
-  }, [isAdmin, isDownloadingArchive]);
-
   if (!isAdminDashboardOpen || !canAccessDashboard) return null;
 
   return (
@@ -347,22 +314,6 @@ export const AdminDashboardModal: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
-            {isAdmin && (
-              <button
-                type="button"
-                disabled={isDownloadingArchive}
-                onClick={() => void handleDownloadProjectArchive()}
-                className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
-                title="تحميل جميع ملفات المشروع بصيغة ZIP"
-              >
-                {isDownloadingArchive ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Download className="w-4 h-4" />
-                )}
-                <span>تحميل المشروع ZIP</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setIsAdminDashboardOpen(false)}

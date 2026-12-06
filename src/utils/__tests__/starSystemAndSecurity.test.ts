@@ -21,8 +21,13 @@ import {
   DEFAULT_STAR_SYSTEM_SETTINGS,
   buildSafeSelfProfileUpdatePayload,
   mapCardRow,
+  mapProofRow,
   mapStarSettingsRow,
+  mapTaskRow,
+  mapTransactionRow,
+  mapTransferRow,
   mapUserRow,
+  mapViolationRow,
   mapWalletRow,
   normalizeAnnouncementMarqueeSettings,
 } from '../../services/supabaseDataService';
@@ -362,7 +367,7 @@ describe('Individual Star System & Security Suite', () => {
       isConfigured: true,
       getCurrentUid: () => currentSessionUid,
       createSignedUrl: async (
-        bucket: 'group-proofs' | 'public-assets' | 'proofs' | 'chat-uploads',
+        bucket: 'public-assets' | 'proofs',
         path: string
       ) => {
         accountSwitchSignCalls += 1;
@@ -516,5 +521,111 @@ describe('Individual Star System & Security Suite', () => {
     expect(
       formatSupabaseError({ message: 'Daily proof already submitted for today' }, 'fallback')
     ).toContain('UTC');
+  });
+
+  it('maps individual tasks, download/daily proofs, star ledger transactions, transfers, and violations accurately', () => {
+    const task = mapTaskRow({
+      id: 'task_100',
+      card_id: 'card_1',
+      app_owner_id: 'owner_uid',
+      tester_id: 'tester_uid',
+      status: 'active',
+      google_group_joined: true,
+      web_opt_in_completed: true,
+      download_link_clicked: true,
+      download_proof_status: 'approved',
+      download_proof_rewarded: true,
+      download_reward_stars: 3,
+      daily_reward_stars: 1,
+      reserved_stars_total: 17,
+      reserved_stars_remaining: 14,
+      total_reward_paid: 3,
+      days_completed: 2,
+      target_days: 14,
+      violations_count: 0,
+      group_url: 'https://groups.google.com/g/testhub-dev',
+      web_opt_in_url: 'https://play.google.com/apps/testing/com.example.testhub',
+      download_url: 'https://play.google.com/store/apps/details?id=com.example.testhub',
+      package_name: 'com.example.testhub',
+    });
+    expect(task.googleGroupJoined).toBe(true);
+    expect(task.webOptInCompleted).toBe(true);
+    expect(task.downloadLinkClicked).toBe(true);
+    expect(task.downloadProofRewarded).toBe(true);
+    expect(task.reservedStarsRemaining).toBe(14);
+    expect(task.totalRewardPaid).toBe(3);
+
+    const proof = mapProofRow({
+      id: 'proof_1',
+      task_id: 'task_100',
+      card_id: 'card_1',
+      app_owner_id: 'owner_uid',
+      tester_id: 'tester_uid',
+      proof_kind: 'daily',
+      proof_utc_date: '2026-12-06',
+      day_number: 2,
+      storage_path: 'tester_uid/task_100/daily_2.webp',
+      file_hash: 'abc123sha256',
+      status: 'approved',
+      attempt_number: 1,
+      reward_stars_paid: 1,
+      attempts: [
+        {
+          id: 'att_1',
+          proof_id: 'proof_1',
+          task_id: 'task_100',
+          attempt_number: 1,
+          proof_kind: 'daily',
+          storage_path: 'tester_uid/task_100/daily_2.webp',
+          file_hash: 'abc123sha256',
+          status: 'approved',
+        },
+      ],
+    });
+    expect(proof.proofKind).toBe('daily');
+    expect(proof.rewardStarsPaid).toBe(1);
+    expect(proof.attempts).toHaveLength(1);
+    expect(proof.attempts[0].fileHash).toBe('abc123sha256');
+
+    const tx = mapTransactionRow({
+      id: 'tx_1',
+      user_id: 'tester_uid',
+      counterparty_user_id: 'owner_uid',
+      card_id: 'card_1',
+      task_id: 'task_100',
+      proof_id: 'proof_1',
+      tx_type: 'daily_reward',
+      stars_delta: 1,
+      reserved_delta: -1,
+      balance_after: 9,
+      reserved_after: 13,
+      reason: 'مكافأة إثبات يومي',
+    });
+    expect(tx.starsDelta).toBe(1);
+    expect(tx.balanceAfter).toBe(9);
+
+    const transfer = mapTransferRow({
+      id: 'tr_1',
+      from_user_id: 'tester_uid',
+      to_user_id: 'owner_uid',
+      transfer_type: 'missed_day_penalty',
+      stars_amount: 2,
+      reason: 'تعويض يوم فائت',
+    });
+    expect(transfer.starsAmount).toBe(2);
+    expect(transfer.transferType).toBe('missed_day_penalty');
+
+    const violation = mapViolationRow({
+      id: 'vio_1',
+      user_id: 'tester_uid',
+      beneficiary_owner_id: 'owner_uid',
+      violation_date: '2026-12-06',
+      violation_type: 'missed_day',
+      penalty_stars_deducted: 2,
+      penalty_stars_transferred: 2,
+      reason: 'عدم رفع إثبات اليوم',
+    });
+    expect(violation.penaltyStarsDeducted).toBe(2);
+    expect(violation.violationType).toBe('missed_day');
   });
 });

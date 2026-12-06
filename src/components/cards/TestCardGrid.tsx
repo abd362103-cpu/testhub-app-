@@ -194,9 +194,9 @@ export const TestCardGrid: React.FC = () => {
       )}
 
       {/* Top Hero Banner: Individual Star Economy Overview + Publish CTA */}
-      <div className="rounded-3xl border border-slate-800 bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/50 p-5 sm:p-6 shadow-xl space-y-4">
+      <div className="rounded-3xl border border-slate-800/90 bg-gradient-to-br from-slate-900 via-slate-900 to-purple-950/45 p-5 sm:p-6 shadow-xl space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 min-w-0">
             <h2 className="text-xl sm:text-2xl font-black text-white flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />
               <span>بطاقات الاختبار الفردي بنظام النجوم</span>
@@ -214,7 +214,7 @@ export const TestCardGrid: React.FC = () => {
           <button
             type="button"
             onClick={openCreateTestModal}
-            className="px-5 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-black shadow-lg shadow-indigo-600/20 inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+            className="px-5 py-3 rounded-2xl bg-purple-600 hover:bg-purple-500 text-white text-xs sm:text-sm font-black shadow-lg shadow-purple-600/25 ring-1 ring-purple-400/30 inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
           >
             <PlusCircle className="w-4 h-4 shrink-0" />
             <span>نشر تطبيق جديد (+{starSettings.publishRewardStars} ⭐)</span>
@@ -223,25 +223,25 @@ export const TestCardGrid: React.FC = () => {
 
         {/* Economy Quick Summary Row */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-800/80 text-xs">
-          <div className="rounded-2xl bg-slate-950/70 border border-slate-800 p-3">
+          <div className="rounded-2xl bg-slate-950/75 border border-slate-800 p-3">
             <span className="text-[10px] text-slate-400 block">مكافأة نشر تطبيق</span>
             <span className="font-black text-amber-300 tabular-nums">
               +{starSettings.publishRewardStars} ⭐ فورية
             </span>
           </div>
-          <div className="rounded-2xl bg-slate-950/70 border border-slate-800 p-3">
+          <div className="rounded-2xl bg-slate-950/75 border border-slate-800 p-3">
             <span className="text-[10px] text-slate-400 block">إثبات التنزيل الأول</span>
             <span className="font-black text-emerald-300 tabular-nums">
               +{starSettings.downloadProofRewardStars} ⭐
             </span>
           </div>
-          <div className="rounded-2xl bg-slate-950/70 border border-slate-800 p-3">
+          <div className="rounded-2xl bg-slate-950/75 border border-slate-800 p-3">
             <span className="text-[10px] text-slate-400 block">الإثبات اليومي × {starSettings.testingDurationDays}</span>
-            <span className="font-black text-indigo-300 tabular-nums">
+            <span className="font-black text-purple-300 tabular-nums">
               +{starSettings.dailyProofRewardStars} ⭐ / يوم
             </span>
           </div>
-          <div className="rounded-2xl bg-slate-950/70 border border-slate-800 p-3">
+          <div className="rounded-2xl bg-slate-950/75 border border-slate-800 p-3">
             <span className="text-[10px] text-slate-400 block">مكافأة إتمام بلا مخالفات</span>
             <span className="font-black text-teal-300 tabular-nums">
               +{starSettings.commitmentBonusStars} ⭐ + وسام
@@ -258,7 +258,7 @@ export const TestCardGrid: React.FC = () => {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="ابحث باسم التطبيق، اسم الحزمة (com.example.app)، أو اسم المطور..."
-            className="w-full rounded-2xl border border-slate-800 bg-slate-900 py-3.5 pr-11 pl-4 text-sm text-white outline-none focus:border-indigo-500 transition shadow-inner"
+            className="w-full rounded-2xl border border-slate-800 bg-slate-900 py-3.5 pr-11 pl-4 text-sm text-white outline-none focus:border-purple-500 transition shadow-inner"
           />
         </div>
 
@@ -282,7 +282,7 @@ export const TestCardGrid: React.FC = () => {
               onClick={() => setFilterTab(tab.id)}
               className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors whitespace-nowrap shrink-0 ${
                 filterTab === tab.id
-                  ? 'bg-indigo-600 text-white border-indigo-500'
+                  ? 'bg-purple-600 text-white border-purple-500 shadow-sm shadow-purple-600/20'
                   : 'bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800'
               }`}
             >
@@ -474,7 +474,7 @@ export const TestCardGrid: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => openTestingWorkspace({ tab: 'incoming' })}
-                        className="flex-1 py-2.5 px-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors"
+                        className="flex-1 py-2.5 px-3 rounded-2xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 transition-colors"
                       >
                         <ClipboardCheck className="w-4 h-4 shrink-0" />
                         <span>مراجعة إثباتات تطبيقي</span>
@@ -539,7 +539,7 @@ export const TestCardGrid: React.FC = () => {
                       type="button"
                       disabled={isStarting || Boolean(wallet?.isFrozen)}
                       onClick={() => void handleStartTesting(card.id)}
-                      className="w-full py-2.5 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                      className="w-full py-2.5 px-4 rounded-2xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-black inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
                     >
                       {isStarting ? (
                         <>
@@ -640,9 +640,9 @@ export const TestCardGrid: React.FC = () => {
           href="https://whatsapp.com/channel/0029Vb9l4tiLdQefaeOELs0J"
           target="_blank"
           rel="noopener noreferrer"
-          className="mx-auto inline-flex items-center justify-center gap-2 rounded-full bg-slate-900/80 hover:bg-slate-800/90 backdrop-blur-sm border border-indigo-500/40 hover:border-indigo-400 px-4 py-2 text-xs sm:text-sm font-bold text-slate-200 hover:text-white shadow-sm shadow-indigo-500/10 hover:shadow-indigo-500/20 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950"
+          className="mx-auto inline-flex items-center justify-center gap-2 rounded-full bg-slate-900/80 hover:bg-slate-800/90 backdrop-blur-sm border border-purple-500/40 hover:border-purple-400 px-4 py-2 text-xs sm:text-sm font-bold text-slate-200 hover:text-white shadow-sm shadow-purple-500/10 hover:shadow-purple-500/20 transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950"
         >
-          <BookOpen className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+          <BookOpen className="h-3.5 w-3.5 text-purple-400 shrink-0" />
           <span>دليل وطريقة الاختبار</span>
         </a>
       </div>

@@ -49,7 +49,7 @@ const MainLayout: React.FC = () => {
 
   return (
     <div
-      className="min-h-screen bg-slate-950 flex flex-col font-tajawal selection:bg-indigo-500 selection:text-white"
+      className="min-h-screen bg-slate-950 flex flex-col font-tajawal selection:bg-purple-500 selection:text-white overflow-x-hidden"
       dir="rtl"
     >
       <Header />

@@ -1,19 +1,20 @@
-# TestHub — الدليل الهندسي والتشغيلي (المراجعة الشاملة)
+# TestHub — الدليل الهندسي والتشغيلي (نظام النجوم الفردي)
 
 ## البنية المعمارية الموحدة
 
 - **المصادقة فقط عبر Firebase Authentication (`firebase/auth`)**: تسجيل البريد الإلكتروني وكلمة المرور مع إلزام التحقق من البريد، تسجيل الدخول عبر Google، واستعادة كلمة المرور. لا يُستخدم Firestore في أي جزء من التطبيق.
 - **قاعدة البيانات والتخزين واللحظي عبر Supabase**:
-  - جميع البيانات والجداول في PostgreSQL (`public.users`, `public.cards`, `public.test_groups`, `public.group_members`, `public.group_apps`, `public.group_app_tasks`, `public.group_daily_proofs`, `public.group_daily_proof_attempts`, `public.group_private_messages`, `public.reviews`, `public.notifications`, `public.app_ui_settings`).
-  - التخزين عبر حاويات Supabase Storage (`public-assets`, `proofs`, `chat-uploads`, `group-proofs`) مع منع حفظ أي روابط `data:` أو `blob:` نهائياً.
-  - المزامنة اللحظية عبر Supabase Realtime مع توثيق رمز Firebase ID Token (`syncSupabaseRealtimeAuth`) والرجوع التلقائي إلى REST polling عند انقطاع WebSocket، وتصفية الذاكرة والاشتراكات فوراً عند تسجيل الخروج أو حظر الحساب.
-- **تجربة المجموعات (15 مطوراً × 14 يوماً)**:
-  - شاشة البداية تعرض بطاقات مجموعات الاختبار مع البرواز الخارجي المزدوج وشارة الاسم المعدنية `GroupNameBadge` القابلتين للتخصيص من لوحة تحكم الأدمن.
-  - بقي إنشاء بطاقة الاختبار ورفع الأيقونة إلى `public-assets` وحفظ الروابط الثلاثة عبر `CreateTestModal`.
+  - الجداول المعتمدة بعد الترحيل `025`:
+    `users`, `user_identity_mappings`, `user_wallets`, `star_system_settings`, `star_transactions`, `star_transfers`, `cards`, `individual_test_tasks`, `individual_proofs`, `individual_proof_attempts`, `user_violations`, `admin_audit_logs`, `notifications`, `reviews`, `app_ui_settings`, `admin_recovery_keys`.
+  - التخزين عبر حاويتي Supabase Storage فقط (`public-assets`, `proofs`) مع منع حفظ أي روابط `data:` أو `blob:` نهائياً.
+  - المزامنة اللحظية عبر Supabase Realtime مع توثيق رمز Firebase ID Token (`syncSupabaseRealtimeAuth`) والرجوع التلقائي إلى REST polling عند انقطاع WebSocket.
+- **نظام النجوم الفردي (`017` + `025`)**:
+  - نشر التطبيق مجاناً مع مكافأة نشر تحددها الإدارة (`star_system_settings`).
+  - اختبار فردي متدرج: الانضمام إلى Google Group (`groupUrl`)، ثم التفعيل عبر الويب، ثم التحميل وإثبات اليوم الأول، ثم الإثباتات اليومية ومراجعة المطور والاعتماد الذري للمكافآت والخصومات.
 
 ## إعداد البيئة
 
-انسخ `.env.example` إلى `.env.local` وأدخل القيم الجديدة:
+انسخ `.env.example` إلى `.env.local` وأدخل مفاتيح العميل:
 
 - `VITE_FIREBASE_API_KEY`
 - `VITE_FIREBASE_AUTH_DOMAIN`
@@ -24,62 +25,33 @@
 - `VITE_SUPABASE_URL`
 - `VITE_SUPABASE_ANON_KEY`
 
-لا تضع `service_role` أو أي مفتاح سري في متغير يبدأ بـ `VITE_`.
+لا تضع `SUPABASE_SERVICE_ROLE_KEY` أو `FIREBASE_SERVICE_ACCOUNT` في أي متغير يبدأ بـ `VITE_`.
 
-## إعداد Firebase Authentication
+## ترحيلات قاعدة البيانات (`001`–`022` + `20261206000023`–`20261206000025`)
 
-1. أنشئ تطبيق Web في مشروع Firebase.
-2. فعّل **Email/Password** و**Google** من Authentication → Sign-in method.
-3. اضبط قالب رسالة التحقق من البريد، وأضف نطاق التطبيق إلى **Authorized domains**.
-4. أدخل قيم إعدادات Web في `.env.local`.
+تستخدم الترحيلات الجديدة التسمية القياسية ذات 14 خانة (`YYYYMMDDHHmmss_name.sql`) لتوافق تكامل GitHub/Supabase (`Deploy to production`) وأمر `supabase db push`:
 
-## إعداد Supabase Third-Party Auth
+- `20261206000023_testhub_secure_atomic_recovery.sql`
+- `20261206000024_testhub_identity_and_recovery_hardening.sql`
+- `20261206000025_testhub_clean_individual_rebuild.sql`
 
-في مشروع Supabase، فعّل **Firebase** ضمن **Authentication → Third-Party Auth**، وأدخل Project ID الخاص بمشروع Firebase. يجب أن يكون Firebase ID Token مقبولاً من Supabase قبل اختبار سياسات RLS أو دوال RPC.
+## إجراء التنظيف الموحد والنسخ الاحتياطي عبر GitHub Actions أو Runner متصل
 
-## ترتيب تنفيذ SQL — مهم جداً
+يوجد مسار العمل المؤتمت المحمي في:
 
-نفّذ الملفات التالية بالترتيب في SQL Editor بمشروع Supabase، ملفاً واحداً في كل مرة:
+- `.github/workflows/testhub-clean-rebuild.yml` (يعمل يدوياً عبر `workflow_dispatch` بوضع `audit_and_backup_only` ثم `execute_clean_rebuild`)
+- `supabase/manual_maintenance/execute_clean_rebuild.ts`
 
-1. `001_testhub_core_schema_and_auth.sql`
-2. `002_testhub_group_system.sql`
-3. `003_testhub_auto_groups_capacity_15.sql`
-4. `004_testhub_group_proofs_chat.sql`
-5. `005_testhub_group_icons_edit_delete.sql`
-6. `006_testhub_realtime_publication_fix.sql`
-7. `007_testhub_delete_card_cascade_atomic.sql`
-8. `008_testhub_realtime_and_icons_hardening.sql`
-9. `009_testhub_group_frame_settings.sql`
-10. `010_testhub_group_name_badge_settings.sql`
-11. `011_testhub_audit_hardening.sql`
-12. `012_testhub_account_and_proof_guards_fix.sql`
-13. `013_testhub_proof_security_and_fail_closed_fix.sql`
-14. `014_testhub_announcement_marquee_settings.sql`
-15. `015_testhub_admin_multi_app_in_group.sql`
-
-انتظر ظهور **Success** لكل ملف قبل تشغيل التالي. لا تنفذ ملفين بالتوازي.
-
-**ممنوع تشغيل** `supabase/manual_maintenance/DO_NOT_AUTO_RUN_purge_all_cards_and_dependents.sql` أثناء التأسيس؛ هذا سكربت صيانة هدّام يحذف جميع بطاقات التطبيقات والبيانات المرتبطة بها ولا يدخل ضمن التأسيس التلقائي.
-
-## إنشاء أول مدير
-
-بعد تسجيل الحساب الجديد وتأكد ظهوره في `public.users`، عيّن حساب الإدارة يدوياً باستخدام UID الصحيح من Firebase:
-
-```sql
-UPDATE public.users
-SET is_admin = true
-WHERE id = 'FIREBASE_UID_OF_YOUR_ADMIN_ACCOUNT';
-```
-
-## حدود ما تم التحقق منه محلياً
-
-تم التحقق محلياً من فحص TypeScript (`npx tsc --noEmit`)، والبناء (`npm run build`)، والتدقيق (`npm run lint` / `eslint`)، والاختبارات الوحدوية لمنطق دمج الأيقونات وصحة المزامنة وروابط التخزين وإعدادات الواجهة وشريط الإعلانات ودورة Hooks في نافذة التذكير. لم يتصل هذا المستودع بمشروع Firebase أو Supabase حي داخل بيئة التطوير (لعدم وجود `.env.local` هنا)؛ لذا يجب تنفيذ قائمة الاختبار الحية في `TESTHUB_ACCEPTANCE_TESTS_AR.md` بعد تطبيق ملفات SQL `001`–`015` وضبط مفاتيح البيئة.
-
-## تشغيل محلي
+يعمل السكربت افتراضياً بوضع المعاينة (`Dry-Run`)، ويدعم `--backup-only`، و`--firebase-and-storage-only`، و`--db-purge-only`، أو `--execute` بعد توافر المفاتيح السرية (`FIREBASE_SERVICE_ACCOUNT`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_DB_URL`):
 
 ```bash
-npm install
-npm run lint
-npm run build
-npm run dev
+npx tsx supabase/manual_maintenance/execute_clean_rebuild.ts
+npx tsx supabase/manual_maintenance/execute_clean_rebuild.ts --backup-only
+npx tsx supabase/manual_maintenance/execute_clean_rebuild.ts --execute
 ```
+
+ينفذ المسار المؤتمت بالترتيب الآمن:
+1. فحص حالة الترحيلات الحية في Supabase (`schema_migrations` و`supabase migration list`) وأخذ نسخة احتياطية كاملة (`pg_dump` + JSON + Firebase Auth) والتحقق من قابليتها للاستعادة ورفعها كـ GitHub Artifact دائم قبل أي حذف.
+2. التحقق من بقاء سجل المدير الوحيد `abd362103@gmail.com` في `public.users` وFirebase Auth دون تعارض هوية.
+3. حذف حسابات Firebase Auth غير الإدارية وتنظيف Supabase Storage وحذف الحاويات القديمة (`chat-uploads`, `group-proofs`) قبل تطبيق الترحيل `20261206000025`.
+4. تطبيق الترحيلات الجديدة (`20261206000023`–`20261206000025`) واستدعاء `admin_purge_legacy_trial_data_for_clean_rebuild('abd362103@gmail.com')` بصلاحية `service_role` مع التحقق النهائي.

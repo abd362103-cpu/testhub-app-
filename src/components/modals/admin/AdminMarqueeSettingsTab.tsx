@@ -300,6 +300,24 @@ export const AdminMarqueeSettingsTab: React.FC = () => {
         <button
           type="button"
           disabled={isSavingMarquee}
+          onClick={() => {
+            setMarqueeSaveError(null);
+            setDraftMarquee((prev) => ({
+              ...prev,
+              backgroundColor: DEFAULT_ANNOUNCEMENT_MARQUEE_SETTINGS.backgroundColor,
+              textColor: DEFAULT_ANNOUNCEMENT_MARQUEE_SETTINGS.textColor,
+              borderColor: DEFAULT_ANNOUNCEMENT_MARQUEE_SETTINGS.borderColor,
+              borderWidth: DEFAULT_ANNOUNCEMENT_MARQUEE_SETTINGS.borderWidth,
+            }));
+          }}
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 border border-amber-400/35 inline-flex items-center gap-2 transition-colors disabled:opacity-50"
+        >
+          <span>تطبيق اللون الأصفر الواضح</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={isSavingMarquee}
           onClick={async () => {
             if (isSavingMarquee) return;
             setMarqueeSaveError(null);

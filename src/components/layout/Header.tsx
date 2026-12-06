@@ -92,7 +92,7 @@ export const Header: React.FC = () => {
 
   return (
     <header
-      className="bg-slate-900 border-b border-slate-800 sticky top-0 z-40 shadow-md py-3.5 px-4"
+      className="bg-slate-900/95 backdrop-blur-md border-b border-slate-800 sticky top-0 z-40 shadow-md py-3.5 px-4"
       dir="rtl"
     >
       <div className="max-w-7xl mx-auto space-y-3">
@@ -105,7 +105,7 @@ export const Header: React.FC = () => {
               width={28}
               height={28}
               decoding="async"
-              className="w-7 h-7 rounded-xl object-cover shrink-0 ring-1 ring-indigo-500/30 shadow-xs"
+              className="w-7 h-7 rounded-xl object-cover shrink-0 ring-1 ring-purple-500/40 shadow-xs"
             />
             <span>TestHub – منصة الاختبارات الفردية بنظام النجوم</span>
           </h1>
@@ -128,7 +128,7 @@ export const Header: React.FC = () => {
                     fallbackType="avatar"
                     enableLightbox={false}
                     containerClassName="rounded-lg shrink-0"
-                    className="w-6 h-6 rounded-lg object-cover ring-2 ring-indigo-500/40"
+                    className="w-6 h-6 rounded-lg object-cover ring-2 ring-purple-500/40"
                   />
                   <span className="max-w-[120px] truncate">{currentUser.name}</span>
                   <UserBadgesInline
@@ -141,7 +141,7 @@ export const Header: React.FC = () => {
                 </>
               ) : (
                 <>
-                  <UserCheck className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <UserCheck className="w-4 h-4 text-purple-400 shrink-0" />
                   <span>تسجيل / حسابي</span>
                 </>
               )}

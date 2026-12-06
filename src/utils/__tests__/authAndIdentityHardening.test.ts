@@ -11,8 +11,11 @@ import {
   CreateCardDiagnosticException,
   IdentityConflictError,
   classifyCreateCardError,
+  clearResolvedSessionIdentity,
   formatSupabaseError,
+  getEffectiveSessionUserId,
   isIdentityConflictError,
+  setResolvedSessionIdentity,
 } from '../../services/supabase';
 import type { UserAccount } from '../../types';
 
@@ -140,14 +143,15 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     ).rejects.toBeInstanceOf(IdentityConflictError);
   });
 
-  it('fails closed when RPC returns a row whose id does not match caller Firebase UID (no UID spoofing)', async () => {
-    const deps: SyncUserIdentityDeps = {
+  it('fails closed when RPC returns a row whose id does not match caller Firebase UID unless verified in user_identity_mappings', async () => {
+    const baseDeps: SyncUserIdentityDeps = {
       callSyncRpc: async () => ({
         data: {
           id: 'different_uid_in_db',
           email: 'user@example.com',
           name: 'Original Owner',
           is_email_verified: true,
+          is_admin: true,
         },
         error: null,
       }),
@@ -157,13 +161,58 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       insertUser: vi.fn(),
     };
 
+    // Without verifyMappedIdentity -> fail closed
     await expect(
       resolveAndSyncUserIdentity(
-        deps,
+        baseDeps,
         makeBaseAccount({ id: 'caller_fb_uid', email: 'user@example.com' }),
         { fbEmail: 'user@example.com' }
       )
     ).rejects.toBeInstanceOf(IdentityConflictError);
+
+    // With verifyMappedIdentity returning false -> fail closed
+    await expect(
+      resolveAndSyncUserIdentity(
+        {
+          ...baseDeps,
+          verifyMappedIdentity: async () => false,
+        },
+        makeBaseAccount({ id: 'caller_fb_uid', email: 'user@example.com' }),
+        { fbEmail: 'user@example.com' }
+      )
+    ).rejects.toBeInstanceOf(IdentityConflictError);
+
+    // With verifyMappedIdentity returning true AND email mismatch -> fail closed
+    await expect(
+      resolveAndSyncUserIdentity(
+        {
+          ...baseDeps,
+          verifyMappedIdentity: async () => true,
+        },
+        makeBaseAccount({ id: 'caller_fb_uid', email: 'other@example.com' }),
+        { fbEmail: 'other@example.com' }
+      )
+    ).rejects.toBeInstanceOf(IdentityConflictError);
+
+    // With verifyMappedIdentity returning true AND matching verified email -> resolves mapped legacy admin
+    const mappedSynced = await resolveAndSyncUserIdentity(
+      {
+        ...baseDeps,
+        verifyMappedIdentity: async (fbUid, resolvedId) =>
+          fbUid === 'caller_fb_uid' && resolvedId === 'different_uid_in_db',
+      },
+      makeBaseAccount({ id: 'caller_fb_uid', email: 'user@example.com', isAdmin: false }),
+      { fbEmail: 'user@example.com' }
+    );
+    expect(mappedSynced.id).toBe('different_uid_in_db');
+    expect(mappedSynced.isAdmin).toBe(true);
+
+    clearResolvedSessionIdentity();
+    setResolvedSessionIdentity('caller_fb_uid', 'different_uid_in_db');
+    expect(getEffectiveSessionUserId('caller_fb_uid')).toBe('different_uid_in_db');
+    expect(getEffectiveSessionUserId('unrelated_fb_uid')).toBe('unrelated_fb_uid');
+    clearResolvedSessionIdentity();
+    expect(getEffectiveSessionUserId('caller_fb_uid')).toBe('caller_fb_uid');
   });
 
   it('fallback path never spoofs UID or transfers ownership when email matches a different UID', async () => {
@@ -500,5 +549,121 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     expect(sql).toContain('p_allow_overwrite boolean DEFAULT false');
     expect(sql).toContain('IDENTITY_MAPPING_CONFLICT');
     expect(sql).toContain("NOTIFY pgrst, 'reload schema';");
+  });
+
+  it('verifies migrations 023 and 024 enforce atomic hashed recovery, service_role-only execution, extensions search_path, and zero destructive SQL', () => {
+    const m023Path = path.resolve(
+      process.cwd(),
+      'supabase/migrations/20261206000023_testhub_secure_atomic_recovery.sql'
+    );
+    const m024Path = path.resolve(
+      process.cwd(),
+      'supabase/migrations/20261206000024_testhub_identity_and_recovery_hardening.sql'
+    );
+    const sql023 = fs.readFileSync(m023Path, 'utf8');
+    const sql024 = fs.readFileSync(m024Path, 'utf8');
+
+    expect(sql023).toContain('CREATE TABLE IF NOT EXISTS public.admin_recovery_keys');
+    expect(sql023).toContain("encode(digest(v_clean_key, 'sha256'), 'hex')");
+    expect(sql023).toContain('pg_advisory_xact_lock');
+
+    expect(sql024).toContain('CREATE OR REPLACE FUNCTION public.firebase_uid()');
+    expect(sql024).toContain("auth.jwt() ->> 'user_id'");
+    expect(sql024).toContain('FROM public.user_identity_mappings');
+    expect(sql024).toContain('REVOKE INSERT, UPDATE, DELETE ON TABLE public.user_identity_mappings FROM authenticated');
+    expect(sql024).toContain('SET search_path = public, extensions, pg_temp');
+    expect(sql024).toContain("hashtext('testhub_recovery_key_' || v_key_hash)");
+    expect(sql024).toContain('REVOKE ALL ON FUNCTION public.secure_link_admin_identity(text, text) FROM PUBLIC, anon, authenticated');
+    expect(sql024).toContain('GRANT EXECUTE ON FUNCTION public.secure_link_admin_identity(text, text) TO service_role');
+    expect(sql024).toContain('CREATE OR REPLACE FUNCTION public.admin_audit_identity_and_storage_summary()');
+    expect(sql024).not.toMatch(/DELETE\s+FROM\s+public\./i);
+    expect(sql024).not.toMatch(/TRUNCATE\s+TABLE/i);
+    expect(sql024).not.toMatch(/UPDATE\s+public\.users\s+SET\s+id\b/i);
+  });
+
+  it('verifies migration 025 and unified rebuild runner cleanly retire legacy groups while protecting abd362103@gmail.com', () => {
+    const m025Path = path.resolve(
+      process.cwd(),
+      'supabase/migrations/20261206000025_testhub_clean_individual_rebuild.sql'
+    );
+    const sql025 = fs.readFileSync(m025Path, 'utf8');
+
+    // Drops all legacy group/exchange/shared-session tables & backup schemas
+    for (const legacyTable of [
+      'group_private_messages',
+      'group_daily_proof_attempts',
+      'group_daily_proofs',
+      'group_app_tasks',
+      'group_apps',
+      'group_members',
+      'app_fingerprints',
+      'test_groups',
+      'daily_proofs',
+      'shared_sessions',
+      'exchange_requests',
+    ]) {
+      expect(sql025).toContain(legacyTable);
+    }
+    expect(sql025).toContain('DROP SCHEMA IF EXISTS backup_legacy_20261204 CASCADE;');
+    expect(sql025).toContain('DROP SCHEMA IF EXISTS backup_identity_hardening_20261205 CASCADE;');
+    expect(sql025).toContain("WHERE id IN ('group_card_frame', 'group_name_badge')");
+
+    // Redefines delete_card_with_cascade_atomic cleanly without legacy group_members SQL
+    const delSection =
+      sql025
+        .split('CREATE OR REPLACE FUNCTION public.delete_card_with_cascade_atomic')[1]
+        ?.split('CREATE OR REPLACE FUNCTION public.reconcile_firebase_uid_by_verified_email')[0] || '';
+    expect(delSection).toContain('public.individual_test_tasks');
+    expect(delSection).not.toContain('group_members');
+    expect(delSection).not.toContain('exchange_requests');
+
+    // Never mutates schema_migrations or storage.objects rows directly via SQL
+    const executableSql025 = sql025.replace(/^\s*--.*$/gm, '');
+    expect(executableSql025).not.toContain('schema_migrations');
+    expect(executableSql025).not.toMatch(/DELETE\s+FROM\s+storage\.objects/i);
+
+    // Service-role-only guarded clean rebuild RPC strictly preserves sole admin abd362103@gmail.com and admin star_transactions
+    expect(sql025).toContain('CREATE OR REPLACE FUNCTION public.admin_purge_legacy_trial_data_for_clean_rebuild(');
+    expect(sql025).toContain("v_target_email <> 'abd362103@gmail.com'");
+    expect(sql025).toContain('ADMIN_IDENTITY_CONFLICT_ABORT');
+    expect(sql025).toMatch(
+      /DELETE FROM public\.star_transactions\s+WHERE user_id IS DISTINCT FROM v_admin_row\.id;/i
+    );
+    expect(sql025).not.toMatch(/DELETE FROM public\.star_transactions;/i);
+    expect(sql025).toContain(
+      'REVOKE ALL ON FUNCTION public.admin_purge_legacy_trial_data_for_clean_rebuild(text) FROM PUBLIC, anon, authenticated;'
+    );
+    expect(sql025).toContain(
+      'GRANT EXECUTE ON FUNCTION public.admin_purge_legacy_trial_data_for_clean_rebuild(text) TO service_role;'
+    );
+
+    const runnerPath = path.resolve(
+      process.cwd(),
+      'supabase/manual_maintenance/execute_clean_rebuild.ts'
+    );
+    const runnerTs = fs.readFileSync(runnerPath, 'utf8');
+    expect(runnerTs).toContain("const KEEP_ADMIN_EMAIL = 'abd362103@gmail.com';");
+    expect(runnerTs).toContain('ADMIN_IDENTITY_CONFLICT_ABORT');
+    expect(runnerTs).toContain('FIREBASE_ADMIN_CONFLICT_ABORT');
+    expect(runnerTs).toContain('FIREBASE_BATCH_DELETE_PARTIAL_ERROR');
+    expect(runnerTs).toContain('FIREBASE_POST_DELETE_VERIFICATION_ABORT');
+    expect(runnerTs).toContain('createAndVerifyPrePurgeBackup');
+    expect(runnerTs).toContain('--backup-only');
+    expect(runnerTs).toContain('--firebase-and-storage-only');
+    expect(runnerTs).toContain('--db-purge-only');
+    expect(runnerTs).toContain('STORAGE_POST_DELETE_VERIFICATION_ABORT');
+    expect(runnerTs).toContain('STORAGE_LEGACY_BUCKET_DELETE_ABORT');
+    expect(runnerTs).toContain('includeEmptyPlaceholders');
+    expect(runnerTs).toContain('supabase.storage.from(bucket).remove');
+    expect(runnerTs).toContain("supabase.rpc(\n      'admin_purge_legacy_trial_data_for_clean_rebuild'");
+
+    const imageServiceTs = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/services/imageService.ts'),
+      'utf8'
+    );
+    expect(imageServiceTs).not.toContain('uploadStrictPrivateGroupImage');
+    expect(imageServiceTs).not.toContain('uploadGroupFrameTemplateImage');
+    expect(imageServiceTs).not.toContain('group-proofs');
+    expect(imageServiceTs).not.toContain('chat-uploads');
   });
 });
