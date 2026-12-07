@@ -470,6 +470,12 @@ describe('Individual Star System & Security Suite', () => {
     expect(storeValid.valid).toBe(true);
     expect(storeValid.normalizedUrl).toBe('https://play.google.com/store/apps/details?id=com.example.testhub_v2');
 
+    expect(validateGoogleGroupUrl('https://groups.google.com').valid).toBe(true);
+    expect(validateGoogleGroupUrl('https://groups.google.com/').valid).toBe(true);
+    expect(validateGoogleGroupUrl('https://groups.google.com/u/1/g/testhub-testers').valid).toBe(true);
+    expect(validateGoogleGroupUrl('https://groups.google.com/forum/#!forum/testhub-testers').valid).toBe(true);
+    expect(validateGoogleGroupUrl('https://groups.google.com/g/testhub-testers/join').valid).toBe(true);
+    expect(validateGoogleGroupUrl('https://groups.google.com.evil.com/g/testers').valid).toBe(false);
     expect(validateGoogleGroupUrl('http://groups.google.com/g/testers').valid).toBe(false);
     expect(validatePlayTestingOptInUrl('https://tinyurl.com/optin').valid).toBe(false);
     expect(validatePlayStoreUrl('https://evil-play.google.com/store/apps/details?id=com.example.app').valid).toBe(

@@ -175,31 +175,26 @@ export function validateGoogleGroupUrl(raw: string): AppUrlValidationResult {
 
   const pathname = check.parsed.pathname.replace(/\/+$/, '');
 
-  // Pattern 1: /g/<slug> or /g/<slug>/(about|members)
+  // Pattern 1: canonical /g/<slug> or /g/<slug>/(about|members)
   const standardMatch = pathname.match(/^\/g\/([^/]+)(?:\/(about|members))?$/);
   if (standardMatch) {
     const slug = standardMatch[1];
     const suffix = standardMatch[2];
     if (
-      !GOOGLE_GROUP_SLUG_REGEX.test(slug) ||
-      slug === '.' ||
-      slug === '..' ||
-      slug.includes('..')
+      GOOGLE_GROUP_SLUG_REGEX.test(slug) &&
+      slug !== '.' &&
+      slug !== '..' &&
+      !slug.includes('..')
     ) {
+      const normalizedUrl = `https://groups.google.com/g/${slug}${suffix ? `/${suffix}` : ''}`;
       return {
-        valid: false,
-        error: 'معرّف مجموعة Google غير صالح (يجب أن يكون من 2 إلى 100 حرف من الأحرف والأرقام و - _ . فقط).',
+        valid: true,
+        normalizedUrl,
       };
     }
-
-    const normalizedUrl = `https://groups.google.com/g/${slug}${suffix ? `/${suffix}` : ''}`;
-    return {
-      valid: true,
-      normalizedUrl,
-    };
   }
 
-  // Pattern 2: /a/<domain>/g/<slug> (with optional /about or /members)
+  // Pattern 2: canonical /a/<domain>/g/<slug> (with optional /about or /members)
   const workspaceMatch = pathname.match(/^\/a\/([^/]+)\/g\/([^/]+)(?:\/(about|members))?$/);
   if (workspaceMatch) {
     const domain = workspaceMatch[1].toLowerCase();
@@ -207,39 +202,33 @@ export function validateGoogleGroupUrl(raw: string): AppUrlValidationResult {
     const suffix = workspaceMatch[3];
 
     if (
-      domain.includes('xn--') ||
-      IPV4_OR_NUMERIC_HOST_REGEX.test(domain) ||
-      !VALID_DOMAIN_REGEX.test(domain)
+      !domain.includes('xn--') &&
+      !IPV4_OR_NUMERIC_HOST_REGEX.test(domain) &&
+      VALID_DOMAIN_REGEX.test(domain) &&
+      GOOGLE_GROUP_SLUG_REGEX.test(slug) &&
+      slug !== '.' &&
+      slug !== '..' &&
+      !slug.includes('..')
     ) {
+      const normalizedUrl = `https://groups.google.com/a/${domain}/g/${slug}${suffix ? `/${suffix}` : ''}`;
       return {
-        valid: false,
-        error: 'نطاق Google Workspace داخل رابط المجموعة غير صالح.',
+        valid: true,
+        normalizedUrl,
       };
     }
-
-    if (
-      !GOOGLE_GROUP_SLUG_REGEX.test(slug) ||
-      slug === '.' ||
-      slug === '..' ||
-      slug.includes('..')
-    ) {
-      return {
-        valid: false,
-        error: 'معرّف مجموعة Google غير صالح (يجب أن يكون من 2 إلى 100 حرف من الأحرف والأرقام و - _ . فقط).',
-      };
-    }
-
-    const normalizedUrl = `https://groups.google.com/a/${domain}/g/${slug}${suffix ? `/${suffix}` : ''}`;
-    return {
-      valid: true,
-      normalizedUrl,
-    };
   }
 
+  // Accept any other safe path/query/hash on https://groups.google.com
+  const normalizedUrl =
+    !pathname && !check.parsed.search && !check.parsed.hash
+      ? 'https://groups.google.com'
+      : `https://groups.google.com${
+          check.parsed.hash.startsWith('#!') ? check.parsed.pathname : pathname || '/'
+        }${check.parsed.search}${check.parsed.hash}`;
+
   return {
-    valid: false,
-    error:
-      'مسار رابط Google Group غير مسموح به. الصيغة المعتمدة: https://groups.google.com/g/<group-slug> أو /a/<domain>/g/<group-slug>',
+    valid: true,
+    normalizedUrl,
   };
 }
 
