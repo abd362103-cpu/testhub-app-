@@ -643,13 +643,6 @@ CREATE POLICY testhub_proofs_private_select ON storage.objects
         WHERE ip.storage_path = name
           AND (ip.tester_id = public.firebase_uid() OR ip.app_owner_id = public.firebase_uid())
       )
-      OR EXISTS (
-        SELECT 1
-        FROM public.individual_proof_attempts ipa
-        JOIN public.individual_proofs ip ON ip.id = ipa.proof_id
-        WHERE ipa.storage_path = name
-          AND (ip.tester_id = public.firebase_uid() OR ip.app_owner_id = public.firebase_uid())
-      )
     )
   );
 
