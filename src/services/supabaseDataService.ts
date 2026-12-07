@@ -1,6 +1,9 @@
 import {
   supabase,
+  supabaseUrl,
+  supabaseAnonKey,
   isSupabaseConfigured,
+  getValidatedFirebaseIdToken,
   formatSupabaseError,
   classifyCreateCardError,
   CreateCardDiagnosticException,
@@ -46,6 +49,8 @@ import {
   MyIndividualTestingState,
   AdminStarDashboardState,
   CreateCardStage,
+  IdentityAuditSummary,
+  IdentityConflictInspection,
 } from '../types';
 
 export const ANNOUNCEMENT_MARQUEE_MAX_LENGTH = 500;
@@ -1429,11 +1434,91 @@ export class SupabaseDataService {
     };
   }
 
+  private async callAdminSyncEdgeFunction(
+    payload: Record<string, unknown>
+  ): Promise<{ available: boolean; data?: any }> {
+    if (!isSupabaseConfigured || !supabaseUrl) {
+      return { available: false };
+    }
+    const idToken = await getValidatedFirebaseIdToken(true);
+    if (!idToken) {
+      throw new Error('Firebase authentication required');
+    }
+
+    const functionUrl = `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/admin-sync-action`;
+    let response: Response;
+    try {
+      response = await fetch(functionUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+          ...(supabaseAnonKey ? { apikey: supabaseAnonKey } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      return { available: false };
+    }
+
+    if (response.status === 404) {
+      return { available: false };
+    }
+
+    const parsed = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const errMsg = String(parsed?.error || parsed?.message || 'فشل تنفيذ الإجراء الإداري المتزامن.');
+      if (response.status === 500 && errMsg.includes('Server configuration error')) {
+        return { available: false };
+      }
+      throw new Error(formatSupabaseError({ message: errMsg }, 'فشل تنفيذ الإجراء الإداري المتزامن.'));
+    }
+
+    return { available: true, data: parsed };
+  }
+
   public async updateUserModeration(
     userId: string,
     partial: { isAdmin?: boolean; isBanned?: boolean; isRestricted?: boolean }
   ): Promise<void> {
     this.assertAuthenticatedSession('تعديل صلاحيات أو حالة الحساب');
+
+    const edgeRes = await this.callAdminSyncEdgeFunction({
+      action: 'update_user_moderation',
+      target_user_id: userId,
+      ...(partial.isAdmin !== undefined ? { is_admin: partial.isAdmin } : {}),
+      ...(partial.isBanned !== undefined ? { is_banned: partial.isBanned } : {}),
+      ...(partial.isRestricted !== undefined ? { is_restricted: partial.isRestricted } : {}),
+    });
+
+    if (edgeRes.available) {
+      if (edgeRes.data?.user) {
+        this.upsertUserCache(mapUserRow(edgeRes.data.user));
+      }
+      return;
+    }
+
+    const { data: rpcData, error: rpcErr } = await supabase.rpc(
+      'admin_update_user_moderation_atomic',
+      {
+        p_target_user_id: userId,
+        p_is_admin: partial.isAdmin !== undefined ? partial.isAdmin : null,
+        p_is_banned: partial.isBanned !== undefined ? partial.isBanned : null,
+        p_is_restricted: partial.isRestricted !== undefined ? partial.isRestricted : null,
+      }
+    );
+
+    if (!rpcErr && rpcData) {
+      const parsed = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+      if (parsed?.user) {
+        this.upsertUserCache(mapUserRow(parsed.user));
+      }
+      return;
+    }
+
+    if (rpcErr && !isRpcMissingError(rpcErr)) {
+      throw new Error(formatSupabaseError(rpcErr, 'فشل تحديث حالة الحساب.'));
+    }
 
     const payload: Record<string, any> = { updated_at: new Date().toISOString() };
     if (partial.isAdmin !== undefined) payload.is_admin = partial.isAdmin;
@@ -1508,6 +1593,48 @@ export class SupabaseDataService {
 
   public async deleteUser(userId: string): Promise<void> {
     this.assertAuthenticatedSession('حذف الحساب');
+
+    const edgeRes = await this.callAdminSyncEdgeFunction({
+      action: 'delete_user',
+      target_user_id: userId,
+    });
+
+    if (edgeRes.available) {
+      this.usersCache = this.usersCache.filter((u) => u.id !== userId);
+      this.cardsCache = this.cardsCache.filter((c) => c.ownerId !== userId);
+      this.notifyUserListeners();
+      this.notifyCardListeners();
+      return;
+    }
+
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('admin_delete_user_atomic', {
+      p_target_user_id: userId,
+    });
+
+    if (!rpcErr && rpcData) {
+      const parsed = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+      const publicPaths: string[] = Array.isArray(parsed?.public_asset_paths)
+        ? parsed.public_asset_paths.filter((p: unknown): p is string => typeof p === 'string')
+        : [];
+      const proofPaths: string[] = Array.isArray(parsed?.proof_storage_paths)
+        ? parsed.proof_storage_paths.filter((p: unknown): p is string => typeof p === 'string')
+        : [];
+
+      await Promise.all([
+        ...publicPaths.map((p) => deleteImageFromStorage(p, 'public-assets').catch(() => {})),
+        ...proofPaths.map((p) => deleteImageFromStorage(p, 'proofs').catch(() => {})),
+      ]);
+
+      this.usersCache = this.usersCache.filter((u) => u.id !== userId);
+      this.cardsCache = this.cardsCache.filter((c) => c.ownerId !== userId);
+      this.notifyUserListeners();
+      this.notifyCardListeners();
+      return;
+    }
+
+    if (rpcErr && !isRpcMissingError(rpcErr)) {
+      throw new Error(formatSupabaseError(rpcErr, 'فشل حذف الحساب من قاعدة البيانات.'));
+    }
 
     const { data: remoteCards, error: cardsFetchErr } = await supabase
       .from('cards')
@@ -1768,6 +1895,38 @@ export class SupabaseDataService {
   public async updateCard(cardId: string, partial: Partial<TestCard>): Promise<void> {
     this.assertAuthenticatedSession('تحديث بيانات التطبيق');
 
+    const isStatusOnlyUpdate =
+      partial.appName === undefined &&
+      partial.appIcon === undefined &&
+      partial.status === undefined &&
+      (partial.isPinned !== undefined ||
+        partial.isSuspended !== undefined ||
+        partial.isPaused !== undefined);
+
+    if (isStatusOnlyUpdate) {
+      const { data: rpcData, error: rpcErr } = await supabase.rpc(
+        'admin_update_card_status_atomic',
+        {
+          p_card_id: cardId,
+          p_is_pinned: partial.isPinned !== undefined ? partial.isPinned : null,
+          p_is_suspended: partial.isSuspended !== undefined ? partial.isSuspended : null,
+          p_is_paused: partial.isPaused !== undefined ? partial.isPaused : null,
+        }
+      );
+
+      if (!rpcErr && rpcData) {
+        const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+        if (row) {
+          this.upsertCardCache(mapCardRow(row));
+        }
+        return;
+      }
+
+      if (rpcErr && !isRpcMissingError(rpcErr)) {
+        throw new Error(formatSupabaseError(rpcErr, 'فشل تحديث بيانات البطاقة في السحابة.'));
+      }
+    }
+
     const payload: Record<string, any> = {};
     if (partial.appName !== undefined) payload.app_name = partial.appName;
     if (partial.appIcon !== undefined) {
@@ -1804,9 +1963,9 @@ export class SupabaseDataService {
     this.assertAuthenticatedSession('حذف التطبيق');
 
     const targetCard = this.cardsCache.find((c) => c.id === cardId);
-    const previousIconUrl = targetCard?.appIcon || '';
+    const fallbackIconUrl = targetCard?.appIcon || '';
 
-    const { error } = await supabase.rpc('delete_card_with_cascade_atomic', {
+    const { data, error } = await supabase.rpc('delete_card_with_cascade_atomic', {
       p_card_id: cardId,
     });
 
@@ -1814,11 +1973,28 @@ export class SupabaseDataService {
       throw new Error(formatSupabaseError(error, 'فشل حذف التطبيق وبياناته المرتبطة.'));
     }
 
+    const parsed = Array.isArray(data) ? data[0] : data;
+    const previousIconUrl = String(parsed?.previous_icon_url || fallbackIconUrl || '').trim();
+    const proofPaths: string[] = Array.isArray(parsed?.proof_storage_paths)
+      ? parsed.proof_storage_paths.filter((p: unknown): p is string => typeof p === 'string')
+      : [];
+
     if (
       previousIconUrl &&
       (previousIconUrl.includes('/storage/v1/object/') || isStorageRelativePath(previousIconUrl))
     ) {
       await deleteImageFromStorage(previousIconUrl, 'public-assets').catch(() => {});
+    }
+
+    if (proofPaths.length > 0) {
+      await Promise.all(
+        proofPaths.map((p) => deleteImageFromStorage(p, 'proofs').catch(() => {}))
+      );
+      await this.callAdminSyncEdgeFunction({
+        action: 'cleanup_card_storage',
+        public_asset_paths: previousIconUrl ? [previousIconUrl] : [],
+        proof_storage_paths: proofPaths,
+      }).catch(() => {});
     }
 
     this.cardsCache = this.cardsCache.filter((c) => c.id !== cardId);
@@ -2047,6 +2223,68 @@ export class SupabaseDataService {
     }
     const row = Array.isArray(data) ? data[0] : data;
     return mapWalletRow(row);
+  }
+
+  public async adminAuditIdentityAndStorageSummary(): Promise<IdentityAuditSummary> {
+    this.assertAuthenticatedSession('فحص تكامل الهويات والتخزين السحابي');
+    const { data, error } = await supabase.rpc('admin_audit_identity_and_storage_summary');
+    if (error || !data) {
+      throw new Error(
+        formatSupabaseError(error, 'تعذر تشغيل تدقيق تكامل الهويات والتخزين السحابي.')
+      );
+    }
+    const raw: any = Array.isArray(data) ? data[0] : data;
+    return {
+      audited_at: raw.audited_at ? String(raw.audited_at) : undefined,
+      duplicate_emails: Array.isArray(raw.duplicate_emails) ? raw.duplicate_emails : [],
+      admin_accounts: Array.isArray(raw.admin_accounts) ? raw.admin_accounts : [],
+      identity_mappings_count: Number(raw.identity_mappings_count ?? 0),
+      recovery_keys_summary: {
+        total: Number(raw.recovery_keys_summary?.total ?? 0),
+        active_unconsumed: Number(raw.recovery_keys_summary?.active_unconsumed ?? 0),
+        consumed: Number(raw.recovery_keys_summary?.consumed ?? 0),
+        expired_unconsumed: Number(raw.recovery_keys_summary?.expired_unconsumed ?? 0),
+      },
+      orphan_records: {
+        cards_without_owner: Number(raw.orphan_records?.cards_without_owner ?? 0),
+        wallets_without_user: Number(raw.orphan_records?.wallets_without_user ?? 0),
+        tasks_without_card_or_users: Number(raw.orphan_records?.tasks_without_card_or_users ?? 0),
+        proofs_without_task: Number(raw.orphan_records?.proofs_without_task ?? 0),
+        notifications_without_user: Number(raw.orphan_records?.notifications_without_user ?? 0),
+      },
+      storage_buckets: Array.isArray(raw.storage_buckets) ? raw.storage_buckets : [],
+      storage_objects_summary: Array.isArray(raw.storage_objects_summary)
+        ? raw.storage_objects_summary
+        : [],
+      unreferenced_storage_summary: Array.isArray(raw.unreferenced_storage_summary)
+        ? raw.unreferenced_storage_summary
+        : [],
+    };
+  }
+
+  public async adminInspectIdentityConflicts(): Promise<IdentityConflictInspection> {
+    this.assertAuthenticatedSession('فحص تعارضات الهوية');
+    const { data, error } = await supabase.rpc('admin_inspect_identity_conflicts');
+    if (error || !data) {
+      throw new Error(formatSupabaseError(error, 'تعذر فحص تعارضات الهوية في قاعدة البيانات.'));
+    }
+    const raw: any = Array.isArray(data) ? data[0] : data;
+    return {
+      total_users: Number(raw.total_users ?? 0),
+      admin_users: Number(raw.admin_users ?? 0),
+      empty_email_users: Number(raw.empty_email_users ?? 0),
+      duplicate_email_groups: Array.isArray(raw.duplicate_email_groups)
+        ? raw.duplicate_email_groups
+        : [],
+      orphan_cards: Number(raw.orphan_cards ?? 0),
+      orphan_wallets: Number(raw.orphan_wallets ?? 0),
+      has_idx_users_email_unique: Boolean(raw.has_idx_users_email_unique),
+      backup_schema_ready: Boolean(raw.backup_schema_ready),
+      backed_up_tables: Array.isArray(raw.backed_up_tables) ? raw.backed_up_tables : [],
+      missing_public_tables_in_backup: Array.isArray(raw.missing_public_tables_in_backup)
+        ? raw.missing_public_tables_in_backup
+        : [],
+    };
   }
 
   public subscribeToIndividualStarUpdates(userId: string, onRefresh: () => void): () => void {

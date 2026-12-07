@@ -530,3 +530,66 @@ export interface AnnouncementMarqueeSettings {
   borderWidth: number;
   durationSeconds: number;
 }
+
+export interface IdentityAuditSummary {
+  audited_at?: string;
+  duplicate_emails: Array<{
+    normalized_email: string;
+    count: number;
+    user_ids: string[];
+  }>;
+  admin_accounts: Array<{
+    id: string;
+    email: string;
+    is_email_verified: boolean;
+    is_banned: boolean;
+    created_at: string;
+  }>;
+  identity_mappings_count: number;
+  recovery_keys_summary: {
+    total: number;
+    active_unconsumed: number;
+    consumed: number;
+    expired_unconsumed: number;
+  };
+  orphan_records: {
+    cards_without_owner: number;
+    wallets_without_user: number;
+    tasks_without_card_or_users: number;
+    proofs_without_task: number;
+    notifications_without_user: number;
+  };
+  storage_buckets: Array<{
+    id: string;
+    name: string;
+    public: boolean;
+    file_size_limit?: number | null;
+    allowed_mime_types?: string[] | null;
+  }>;
+  storage_objects_summary: Array<{
+    bucket_id: string;
+    object_count: number;
+    total_bytes: number;
+  }>;
+  unreferenced_storage_summary: Array<{
+    bucket_id: string;
+    unreferenced_count: number;
+  }>;
+}
+
+export interface IdentityConflictInspection {
+  total_users: number;
+  admin_users: number;
+  empty_email_users: number;
+  duplicate_email_groups: Array<{
+    normalized_email: string;
+    rows_count: number;
+    user_ids: string[];
+  }>;
+  orphan_cards: number;
+  orphan_wallets: number;
+  has_idx_users_email_unique: boolean;
+  backup_schema_ready: boolean;
+  backed_up_tables: string[];
+  missing_public_tables_in_backup: string[];
+}

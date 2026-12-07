@@ -42,13 +42,25 @@ const AdminMarqueeSettingsTab = lazy(() => import('./admin/AdminMarqueeSettingsT
 interface AdminCardRowProps {
   card: TestCard;
   isBusy: boolean;
+  isConfirmingDelete: boolean;
   onTogglePin: (cardId: string) => void;
   onToggleSuspend: (cardId: string) => void;
-  onDelete: (cardId: string) => void;
+  onRequestDeleteConfirm: (cardId: string) => void;
+  onCancelDeleteConfirm: () => void;
+  onConfirmDelete: (cardId: string) => void;
 }
 
 const AdminCardRow: React.FC<AdminCardRowProps> = memo(
-  ({ card, isBusy, onTogglePin, onToggleSuspend, onDelete }) => (
+  ({
+    card,
+    isBusy,
+    isConfirmingDelete,
+    onTogglePin,
+    onToggleSuspend,
+    onRequestDeleteConfirm,
+    onCancelDeleteConfirm,
+    onConfirmDelete,
+  }) => (
     <div
       className={`p-3.5 rounded-2xl border transition-all space-y-3 ${
         card.isSuspended
@@ -137,15 +149,37 @@ const AdminCardRow: React.FC<AdminCardRowProps> = memo(
           <span>{card.isSuspended ? 'إعادة إظهار التطبيق' : 'إيقاف الظهور مؤقتاً'}</span>
         </button>
 
-        <button
-          type="button"
-          disabled={isBusy}
-          onClick={() => onDelete(card.id)}
-          className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-rose-600/20 text-rose-300 border border-rose-500/40 hover:bg-rose-600 hover:text-white flex items-center gap-1.5 transition-colors disabled:opacity-50"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-          <span>حذف نهائي</span>
-        </button>
+        {isConfirmingDelete ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onConfirmDelete(card.id)}
+              className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1 transition-colors disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>تأكيد الحذف النهائي</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={onCancelDeleteConfirm}
+              className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-slate-700 hover:bg-slate-600 text-slate-200 transition-colors"
+            >
+              إلغاء
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => onRequestDeleteConfirm(card.id)}
+            className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-rose-600/20 text-rose-300 border border-rose-500/40 hover:bg-rose-600 hover:text-white flex items-center gap-1.5 transition-colors disabled:opacity-50"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>حذف نهائي</span>
+          </button>
+        )}
       </div>
     </div>
   )
@@ -181,6 +215,8 @@ export const AdminDashboardModal: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+  const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
+  const [confirmAdminToggleUserId, setConfirmAdminToggleUserId] = useState<string | null>(null);
   const [expandedGovUserId, setExpandedGovUserId] = useState<string | null>(null);
   const [govDraft, setGovDraft] = useState<{
     isVerifiedBadge: boolean;
@@ -194,6 +230,9 @@ export const AdminDashboardModal: React.FC = () => {
     if (!isAdminDashboardOpen) {
       setExpandedGovUserId(null);
       setGovDraft(null);
+      setConfirmDeleteUserId(null);
+      setConfirmDeleteCardId(null);
+      setConfirmAdminToggleUserId(null);
       return;
     }
     const allowedTabs: Array<'cards' | 'users' | 'stars' | 'marquee'> = [];
@@ -282,10 +321,21 @@ export const AdminDashboardModal: React.FC = () => {
 
   const handleDeleteCard = useCallback(
     (cardId: string) => {
-      void runAction(cardId, () => deleteTestCard(cardId));
+      void runAction(cardId, async () => {
+        await deleteTestCard(cardId);
+        setConfirmDeleteCardId((prev) => (prev === cardId ? null : prev));
+      });
     },
     [runAction, deleteTestCard]
   );
+
+  const handleRequestDeleteCardConfirm = useCallback((cardId: string) => {
+    setConfirmDeleteCardId(cardId);
+  }, []);
+
+  const handleCancelDeleteCardConfirm = useCallback(() => {
+    setConfirmDeleteCardId(null);
+  }, []);
 
   if (!isAdminDashboardOpen || !canAccessDashboard) return null;
 
@@ -438,9 +488,12 @@ export const AdminDashboardModal: React.FC = () => {
                   key={card.id}
                   card={card}
                   isBusy={busyId === card.id}
+                  isConfirmingDelete={confirmDeleteCardId === card.id}
                   onTogglePin={handleTogglePinCard}
                   onToggleSuspend={handleToggleSuspendCard}
-                  onDelete={handleDeleteCard}
+                  onRequestDeleteConfirm={handleRequestDeleteCardConfirm}
+                  onCancelDeleteConfirm={handleCancelDeleteCardConfirm}
+                  onConfirmDelete={handleDeleteCard}
                 />
               ))
             )
@@ -596,23 +649,52 @@ export const AdminDashboardModal: React.FC = () => {
 
                     {!isSelf && isAdmin && (
                       <>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            runAction(u.id, () =>
-                              updateUserAccountStatus(u.id, { isAdmin: !u.isAdmin })
-                            )
-                          }
-                          className={`px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
-                            u.isAdmin
-                              ? 'bg-slate-700 text-slate-200 hover:bg-slate-600'
-                              : 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-600/30'
-                          }`}
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>{u.isAdmin ? 'إزالة صلاحية الأدمن' : 'ترقية لأدمن'}</span>
-                        </button>
+                        {confirmAdminToggleUserId === u.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                runAction(u.id, async () => {
+                                  await updateUserAccountStatus(u.id, { isAdmin: !u.isAdmin });
+                                  setConfirmAdminToggleUserId(null);
+                                })
+                              }
+                              className={`px-3 py-1.5 rounded-xl text-[11px] font-bold text-white flex items-center gap-1 transition-colors disabled:opacity-50 ${
+                                u.isAdmin
+                                  ? 'bg-amber-600 hover:bg-amber-700'
+                                  : 'bg-indigo-600 hover:bg-indigo-700'
+                              }`}
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span>
+                                {u.isAdmin ? 'تأكيد إزالة الأدمن' : 'تأكيد الترقية لأدمن'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmAdminToggleUserId(null)}
+                              className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-slate-700 hover:bg-slate-600 text-slate-200 transition-colors"
+                            >
+                              إلغاء
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmAdminToggleUserId(u.id)}
+                            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                              u.isAdmin
+                                ? 'bg-slate-700 text-slate-200 hover:bg-slate-600'
+                                : 'bg-indigo-600/20 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-600/30'
+                            }`}
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>{u.isAdmin ? 'إزالة صلاحية الأدمن' : 'ترقية لأدمن'}</span>
+                          </button>
+                        )}
 
                         {confirmDeleteUserId === u.id ? (
                           <div className="flex items-center gap-1.5">

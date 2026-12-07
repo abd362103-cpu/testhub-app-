@@ -29,6 +29,8 @@ import {
   PublishIndividualCardResult,
   StartIndividualTestResult,
   AdminStarDashboardState,
+  IdentityAuditSummary,
+  IdentityConflictInspection,
 } from '../types';
 import {
   supabaseData,
@@ -306,6 +308,8 @@ interface AppContextType {
     delta: number,
     reason: string
   ) => Promise<UserWallet>;
+  adminAuditIdentityAndStorageSummary: () => Promise<IdentityAuditSummary>;
+  adminInspectIdentityConflicts: () => Promise<IdentityConflictInspection>;
 
   findCardByLocalLinkOrCode: (linkOrCode: string) => TestCard | undefined;
   toggleCardStatus: (cardId: string) => Promise<void>;
@@ -1926,6 +1930,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return updatedWallet;
   };
 
+  const adminAuditIdentityAndStorageSummary = async (): Promise<IdentityAuditSummary> => {
+    if (!isAdmin) {
+      throw new Error('فحص تكامل الهويات والتخزين متاح للأدمن الأعلى فقط.');
+    }
+    return supabaseData.adminAuditIdentityAndStorageSummary();
+  };
+
+  const adminInspectIdentityConflicts = async (): Promise<IdentityConflictInspection> => {
+    if (!isAdmin) {
+      throw new Error('فحص تعارضات الهوية متاح للأدمن الأعلى فقط.');
+    }
+    return supabaseData.adminInspectIdentityConflicts();
+  };
+
   // ==========================================================================
   // Cards & Moderation Actions
   // ==========================================================================
@@ -2178,6 +2196,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await firebaseAuthService.deleteUser(userId);
       setUsers((prev) => prev.filter((u) => u.id !== userId));
       setCards((prev) => prev.filter((c) => c.ownerId !== userId));
+      void refreshIndividualTestingState();
       addToast('تم حذف الحساب', 'تم حذف الحساب وكافة تطبيقاته وبياناته بنجاح.', 'success');
     } catch (err: unknown) {
       console.error('Delete user error:', err);
@@ -2436,6 +2455,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         adminUnfreezeUser,
         adminRestoreCard,
         adminAdjustUserStars,
+        adminAuditIdentityAndStorageSummary,
+        adminInspectIdentityConflicts,
 
         findCardByLocalLinkOrCode,
         toggleCardStatus,

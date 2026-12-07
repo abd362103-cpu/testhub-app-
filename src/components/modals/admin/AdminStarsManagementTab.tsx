@@ -17,12 +17,22 @@ import {
   Award,
   AlertTriangle,
   ArrowLeftRight,
+  Database,
+  HardDrive,
+  Activity,
+  FileText,
+  Receipt,
 } from 'lucide-react';
-import { AdminStarDashboardState, StarSystemSettings } from '../../../types';
+import {
+  AdminStarDashboardState,
+  IdentityAuditSummary,
+  IdentityConflictInspection,
+  StarSystemSettings,
+} from '../../../types';
 import { DEFAULT_STAR_SYSTEM_SETTINGS } from '../../../services/supabaseDataService';
 import { PrivateProofScreenshotPreview } from '../AppTestingWorkspaceModal';
 
-type StarAdminSubTab = 'settings' | 'wallets' | 'proofs' | 'deleted_and_logs';
+type StarAdminSubTab = 'settings' | 'wallets' | 'proofs' | 'deleted_and_logs' | 'integrity_audit';
 
 const AdminStarsManagementTab: React.FC = () => {
   const {
@@ -32,6 +42,8 @@ const AdminStarsManagementTab: React.FC = () => {
     adminUnfreezeUser,
     adminRestoreCard,
     adminAdjustUserStars,
+    adminAuditIdentityAndStorageSummary,
+    adminInspectIdentityConflicts,
     reviewIndividualProof,
     addToast,
   } = useApp();
@@ -40,6 +52,12 @@ const AdminStarsManagementTab: React.FC = () => {
   const [dashboard, setDashboard] = useState<AdminStarDashboardState | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [auditSummary, setAuditSummary] = useState<IdentityAuditSummary | null>(null);
+  const [conflictInspection, setConflictInspection] = useState<IdentityConflictInspection | null>(
+    null
+  );
+  const [auditLoading, setAuditLoading] = useState<boolean>(false);
+  const [auditError, setAuditError] = useState<string>('');
   const [settingsDraft, setSettingsDraft] = useState<StarSystemSettings>(DEFAULT_STAR_SYSTEM_SETTINGS);
   const [savingSettings, setSavingSettings] = useState<boolean>(false);
 
@@ -65,9 +83,34 @@ const AdminStarsManagementTab: React.FC = () => {
     }
   }, [adminGetStarDashboardState]);
 
+  const loadIntegrityAudit = useCallback(async () => {
+    setAuditLoading(true);
+    setAuditError('');
+    try {
+      const [summary, inspection] = await Promise.all([
+        adminAuditIdentityAndStorageSummary(),
+        adminInspectIdentityConflicts(),
+      ]);
+      setAuditSummary(summary);
+      setConflictInspection(inspection);
+    } catch (err: unknown) {
+      setAuditError(
+        err instanceof Error ? err.message : 'تعذر تشغيل فحص تكامل الهويات والتخزين السحابي.'
+      );
+    } finally {
+      setAuditLoading(false);
+    }
+  }, [adminAuditIdentityAndStorageSummary, adminInspectIdentityConflicts]);
+
   useEffect(() => {
     void loadState();
   }, [loadState]);
+
+  useEffect(() => {
+    if (subTab === 'integrity_audit' && !auditSummary && !auditError && !auditLoading) {
+      void loadIntegrityAudit();
+    }
+  }, [subTab, auditSummary, auditError, auditLoading, loadIntegrityAudit]);
 
   const filteredWallets = useMemo(() => {
     const list = dashboard?.wallets || [];
@@ -243,17 +286,32 @@ const AdminStarsManagementTab: React.FC = () => {
             }`}
           >
             <History className="w-3.5 h-3.5" />
-            <span>البطاقات المحذوفة والسجلات</span>
+            <span>السجلات والمهام ({dashboard?.auditLogs.length ?? 0})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab('integrity_audit')}
+            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+              subTab === 'integrity_audit'
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Database className="w-3.5 h-3.5" />
+            <span>فحص الهويات والتخزين</span>
           </button>
         </div>
 
         <button
           type="button"
-          onClick={() => void loadState()}
-          disabled={loading}
+          onClick={() =>
+            subTab === 'integrity_audit' ? void loadIntegrityAudit() : void loadState()
+          }
+          disabled={loading || auditLoading}
           className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
         >
-          {loading ? (
+          {loading || auditLoading ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
           ) : (
             <RefreshCw className="w-3.5 h-3.5" />
@@ -605,7 +663,7 @@ const AdminStarsManagementTab: React.FC = () => {
             ))
           )}
         </div>
-      ) : (
+      ) : subTab === 'deleted_and_logs' ? (
         <div className="space-y-4">
           {/* Deleted Cards Restore Section */}
           <div className="space-y-2">
@@ -645,6 +703,110 @@ const AdminStarsManagementTab: React.FC = () => {
             )}
           </div>
 
+          {/* Active Testing Tasks & Admin Audit Logs */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="p-3 rounded-2xl bg-slate-800/40 border border-slate-700/80 space-y-2">
+              <h5 className="text-xs font-black text-emerald-300 flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5" />
+                <span>المهام النشطة ({dashboard?.activeTasks.length ?? 0})</span>
+              </h5>
+              <div className="space-y-1.5 max-h-60 overflow-y-auto">
+                {!dashboard?.activeTasks.length ? (
+                  <p className="text-[11px] text-slate-400 p-2">لا توجد مهام اختبار نشطة حالياً.</p>
+                ) : (
+                  dashboard.activeTasks.slice(0, 30).map((task) => (
+                    <div
+                      key={task.id}
+                      className="p-2 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-white truncate">
+                          {task.appName || task.cardId}
+                        </span>
+                        <span className="text-emerald-300 font-black tabular-nums shrink-0">
+                          {task.daysCompleted}/{task.targetDays} يوم
+                        </span>
+                      </div>
+                      <p className="text-slate-400 truncate">
+                        المختبر: {task.testerName || task.testerId} • محجوز: {task.reservedStarsRemaining}⭐ • الحالة: {task.status}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="p-3 rounded-2xl bg-slate-800/40 border border-slate-700/80 space-y-2">
+              <h5 className="text-xs font-black text-sky-300 flex items-center gap-1.5">
+                <FileText className="w-3.5 h-3.5" />
+                <span>سجل تدقيق الإدارة ({dashboard?.auditLogs.length ?? 0})</span>
+              </h5>
+              <div className="space-y-1.5 max-h-60 overflow-y-auto">
+                {!dashboard?.auditLogs.length ? (
+                  <p className="text-[11px] text-slate-400 p-2">لا توجد إجراءات إدارية مسجلة بعد.</p>
+                ) : (
+                  dashboard.auditLogs.slice(0, 30).map((log) => (
+                    <div
+                      key={log.id}
+                      className="p-2 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sky-300 truncate">{log.actionType}</span>
+                        <span className="text-[10px] text-slate-500 shrink-0" dir="ltr">
+                          {new Date(log.createdAt).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <p className="text-slate-300 truncate">
+                        المنفذ: {log.actorName || log.actorId}
+                        {log.targetUserId ? ` • مستخدم: ${log.targetUserId}` : ''}
+                        {log.targetCardId ? ` • بطاقة: ${log.targetCardId}` : ''}
+                      </p>
+                      {log.details && Object.keys(log.details).length > 0 && (
+                        <p className="text-[10px] text-slate-400 truncate" dir="ltr">
+                          {JSON.stringify(log.details)}
+                        </p>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Star Ledger Transactions */}
+          <div className="p-3 rounded-2xl bg-slate-800/40 border border-slate-700/80 space-y-2">
+            <h5 className="text-xs font-black text-amber-300 flex items-center gap-1.5">
+              <Receipt className="w-3.5 h-3.5" />
+              <span>سجل معاملات النجوم ({dashboard?.transactions.length ?? 0})</span>
+            </h5>
+            <div className="space-y-1.5 max-h-56 overflow-y-auto">
+              {!dashboard?.transactions.length ? (
+                <p className="text-[11px] text-slate-400 p-2">لا توجد معاملات نجوم مسجلة بعد.</p>
+              ) : (
+                dashboard.transactions.slice(0, 30).map((tx) => (
+                  <div
+                    key={tx.id}
+                    className="p-2 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] space-y-0.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-white truncate">
+                        {tx.userName || tx.userId} ({tx.txType})
+                      </span>
+                      <span
+                        className={`font-black tabular-nums shrink-0 ${
+                          tx.starsDelta >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                        }`}
+                      >
+                        {tx.starsDelta >= 0 ? `+${tx.starsDelta}` : tx.starsDelta} ⭐ (رصيد: {tx.balanceAfter})
+                      </span>
+                    </div>
+                    <p className="text-slate-400">{tx.reason}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
           {/* Violations & Transfers Compact Audit Logs */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="p-3 rounded-2xl bg-slate-800/40 border border-slate-700/80 space-y-2">
@@ -674,7 +836,7 @@ const AdminStarsManagementTab: React.FC = () => {
             <div className="p-3 rounded-2xl bg-slate-800/40 border border-slate-700/80 space-y-2">
               <h5 className="text-xs font-black text-indigo-300 flex items-center gap-1.5">
                 <ArrowLeftRight className="w-3.5 h-3.5" />
-                <span>أحدث التحويلات وسجل الإدارة ({dashboard?.transfers.length ?? 0})</span>
+                <span>أحدث التحويلات ({dashboard?.transfers.length ?? 0})</span>
               </h5>
               <div className="space-y-1.5 max-h-56 overflow-y-auto">
                 {(dashboard?.transfers || []).slice(0, 20).map((t) => (
@@ -696,6 +858,168 @@ const AdminStarsManagementTab: React.FC = () => {
               </div>
             </div>
           </div>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-2xl bg-slate-800/60 border border-slate-700/80">
+            <div>
+              <h4 className="text-xs font-black text-sky-300 flex items-center gap-1.5">
+                <Database className="w-4 h-4" />
+                <span>فحص تكامل الهويات وقاعدة البيانات والتخزين السحابي</span>
+              </h4>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                يتحقق من مطابقة الهويات، الحسابات المكررة، السجلات اليتيمة، وحاويات التخزين (public-assets و proofs).
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={auditLoading}
+              onClick={() => void loadIntegrityAudit()}
+              className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-black inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              {auditLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>تشغيل الفحص الآن</span>
+            </button>
+          </div>
+
+          {auditError && (
+            <div className="p-3 rounded-2xl border border-rose-500/40 bg-rose-950/30 text-xs text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{auditError}</span>
+            </div>
+          )}
+
+          {auditLoading && !auditSummary ? (
+            <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+              <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+              <span>جارٍ فحص الهويات والتخزين السحابي...</span>
+            </div>
+          ) : (
+            <>
+              {conflictInspection && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px]">
+                  <div className="p-3 rounded-2xl bg-slate-800/60 border border-slate-700/80">
+                    <p className="text-slate-400">إجمالي المستخدمين</p>
+                    <p className="text-sm font-black text-white tabular-nums mt-0.5">
+                      {conflictInspection.total_users}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-slate-800/60 border border-slate-700/80">
+                    <p className="text-slate-400">حسابات الإدارة</p>
+                    <p className="text-sm font-black text-indigo-300 tabular-nums mt-0.5">
+                      {conflictInspection.admin_users}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-slate-800/60 border border-slate-700/80">
+                    <p className="text-slate-400">روابط الهوية المفعلة</p>
+                    <p className="text-sm font-black text-emerald-300 tabular-nums mt-0.5">
+                      {auditSummary?.identity_mappings_count ?? 0}
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-slate-800/60 border border-slate-700/80">
+                    <p className="text-slate-400">مجموعات بريد مكررة</p>
+                    <p
+                      className={`text-sm font-black tabular-nums mt-0.5 ${
+                        conflictInspection.duplicate_email_groups.length > 0
+                          ? 'text-rose-300'
+                          : 'text-emerald-300'
+                      }`}
+                    >
+                      {conflictInspection.duplicate_email_groups.length}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {auditSummary && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3 rounded-2xl bg-slate-800/40 border border-slate-700/80 space-y-2 text-[11px]">
+                    <h5 className="text-xs font-black text-emerald-300">
+                      فحص السجلات اليتيمة والنسخ الاحتياطي
+                    </h5>
+                    <div className="space-y-1 text-slate-300 tabular-nums">
+                      <p>بطاقات بلا مالك: {auditSummary.orphan_records.cards_without_owner}</p>
+                      <p>محافظ بلا مستخدم: {auditSummary.orphan_records.wallets_without_user}</p>
+                      <p>مهام يتيمة: {auditSummary.orphan_records.tasks_without_card_or_users}</p>
+                      <p>إثباتات يتيمة: {auditSummary.orphan_records.proofs_without_task}</p>
+                      <p>إشعارات يتيمة: {auditSummary.orphan_records.notifications_without_user}</p>
+                      <p>
+                        مفاتيح الاسترداد (نشطة / مستهلكة):{' '}
+                        {auditSummary.recovery_keys_summary.active_unconsumed} /{' '}
+                        {auditSummary.recovery_keys_summary.consumed}
+                      </p>
+                      {conflictInspection && (
+                        <>
+                          <p>
+                            قيد تفرد البريد:{' '}
+                            {conflictInspection.has_idx_users_email_unique ? 'مفعّل ✓' : 'غير مفعّل ✗'}
+                          </p>
+                          <p>
+                            جاهزية جداول النسخ الاحتياطي:{' '}
+                            {conflictInspection.backup_schema_ready ? 'جاهز ✓' : 'ناقص ✗'}
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-2xl bg-slate-800/40 border border-slate-700/80 space-y-2 text-[11px]">
+                    <h5 className="text-xs font-black text-sky-300 flex items-center gap-1.5">
+                      <HardDrive className="w-3.5 h-3.5" />
+                      <span>التخزين السحابي وحاويات الملفات</span>
+                    </h5>
+                    <div className="space-y-1.5">
+                      {auditSummary.storage_objects_summary.map((bucket) => (
+                        <div
+                          key={bucket.bucket_id}
+                          className="p-2 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between"
+                        >
+                          <span className="font-bold text-white" dir="ltr">
+                            {bucket.bucket_id}
+                          </span>
+                          <span className="text-sky-300 tabular-nums">
+                            {bucket.object_count} ملف • {Math.round(bucket.total_bytes / 1024)} KB
+                          </span>
+                        </div>
+                      ))}
+                      {auditSummary.unreferenced_storage_summary.map((item) => (
+                        <div
+                          key={item.bucket_id}
+                          className="p-2 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between"
+                        >
+                          <span className="text-slate-300">
+                            ملفات غير مرجعية ({item.bucket_id})
+                          </span>
+                          <span
+                            className={`font-black tabular-nums ${
+                              item.unreferenced_count > 0 ? 'text-amber-300' : 'text-emerald-300'
+                            }`}
+                          >
+                            {item.unreferenced_count}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {auditSummary && auditSummary.duplicate_emails.length > 0 && (
+                <div className="p-3 rounded-2xl bg-rose-950/25 border border-rose-700/60 space-y-1.5 text-[11px]">
+                  <p className="font-black text-rose-300">حسابات ببريد مكرر تحتاج مراجعة:</p>
+                  {auditSummary.duplicate_emails.map((dup) => (
+                    <p key={dup.normalized_email} className="text-rose-200" dir="ltr">
+                      {dup.normalized_email} ({dup.count}): {dup.user_ids.join(', ')}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
     </div>
