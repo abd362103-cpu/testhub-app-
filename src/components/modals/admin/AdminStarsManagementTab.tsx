@@ -32,7 +32,7 @@ import {
 import { DEFAULT_STAR_SYSTEM_SETTINGS } from '../../../services/supabaseDataService';
 import { PrivateProofScreenshotPreview } from '../AppTestingWorkspaceModal';
 
-type StarAdminSubTab = 'settings' | 'wallets' | 'proofs' | 'deleted_and_logs' | 'integrity_audit';
+type StarAdminSubTab = 'settings' | 'wallets' | 'proofs' | 'deleted_and_logs';
 
 const AdminStarsManagementTab: React.FC = () => {
   const {
@@ -107,7 +107,7 @@ const AdminStarsManagementTab: React.FC = () => {
   }, [loadState]);
 
   useEffect(() => {
-    if (subTab === 'integrity_audit' && !auditSummary && !auditError && !auditLoading) {
+    if (subTab === 'deleted_and_logs' && !auditSummary && !auditError && !auditLoading) {
       void loadIntegrityAudit();
     }
   }, [subTab, auditSummary, auditError, auditLoading, loadIntegrityAudit]);
@@ -286,28 +286,18 @@ const AdminStarsManagementTab: React.FC = () => {
             }`}
           >
             <History className="w-3.5 h-3.5" />
-            <span>السجلات والمهام ({dashboard?.auditLogs.length ?? 0})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSubTab('integrity_audit')}
-            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-              subTab === 'integrity_audit'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <Database className="w-3.5 h-3.5" />
-            <span>فحص الهويات والتخزين</span>
+            <span>البطاقات المحذوفة والسجلات</span>
           </button>
         </div>
 
         <button
           type="button"
-          onClick={() =>
-            subTab === 'integrity_audit' ? void loadIntegrityAudit() : void loadState()
-          }
+          onClick={() => {
+            void loadState();
+            if (subTab === 'deleted_and_logs') {
+              void loadIntegrityAudit();
+            }
+          }}
           disabled={loading || auditLoading}
           className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
         >
@@ -663,7 +653,7 @@ const AdminStarsManagementTab: React.FC = () => {
             ))
           )}
         </div>
-      ) : subTab === 'deleted_and_logs' ? (
+      ) : (
         <div className="space-y-4">
           {/* Deleted Cards Restore Section */}
           <div className="space-y-2">
@@ -858,33 +848,32 @@ const AdminStarsManagementTab: React.FC = () => {
               </div>
             </div>
           </div>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-2xl bg-slate-800/60 border border-slate-700/80">
-            <div>
-              <h4 className="text-xs font-black text-sky-300 flex items-center gap-1.5">
-                <Database className="w-4 h-4" />
-                <span>فحص تكامل الهويات وقاعدة البيانات والتخزين السحابي</span>
-              </h4>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                يتحقق من مطابقة الهويات، الحسابات المكررة، السجلات اليتيمة، وحاويات التخزين (public-assets و proofs).
-              </p>
+          {/* Identity & Cloud Storage Integrity Audit Section */}
+          <div className="space-y-3 pt-2 border-t border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-2xl bg-slate-800/60 border border-slate-700/80">
+              <div>
+                <h4 className="text-xs font-black text-sky-300 flex items-center gap-1.5">
+                  <Database className="w-4 h-4" />
+                  <span>فحص تكامل الهويات والتخزين السحابي</span>
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  يتحقق من مطابقة الهويات، الحسابات المكررة، السجلات اليتيمة، وحاويات التخزين (public-assets و proofs).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={auditLoading}
+                onClick={() => void loadIntegrityAudit()}
+                className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-black inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+              >
+                {auditLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>تشغيل الفحص الآن</span>
+              </button>
             </div>
-            <button
-              type="button"
-              disabled={auditLoading}
-              onClick={() => void loadIntegrityAudit()}
-              className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-black inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
-            >
-              {auditLoading ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="w-3.5 h-3.5" />
-              )}
-              <span>تشغيل الفحص الآن</span>
-            </button>
-          </div>
 
           {auditError && (
             <div className="p-3 rounded-2xl border border-rose-500/40 bg-rose-950/30 text-xs text-rose-200 flex items-center gap-2">
@@ -1020,6 +1009,7 @@ const AdminStarsManagementTab: React.FC = () => {
               )}
             </>
           )}
+          </div>
         </div>
       )}
     </div>

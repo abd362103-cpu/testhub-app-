@@ -2,252 +2,26 @@
 -- TestHub Migration 028: Full Admin Sync, Cascade Storage Paths & Audit Logging
 -- ============================================================================
 -- Strictly Additive & Non-Destructive to Historical Migrations (001..027):
---   1. Adds public.admin_delete_user_atomic(p_target_user_id, p_actor_id)
---      to atomically delete a non-protected user, release escrow, cascade
---      cards/tasks/proofs/notifications/reviews/mappings, record audit logs,
---      and return all firebase_uids + Storage paths (public-assets & proofs).
---   2. Updates public.delete_card_with_cascade_atomic(p_card_id) to return
---      proof_storage_paths alongside previous_icon_url for Storage cleanup.
+--   1. Updates public.delete_card_with_cascade_atomic(p_card_id text) to collect
+--      proof_storage_paths (array_agg(DISTINCT storage_path)) alongside
+--      previous_icon_url, support testhub.internal_call / service_role, and
+--      grant EXECUTE to authenticated, service_role.
+--   2. Adds public.admin_delete_user_atomic(p_target_user_id text, p_actor_id text DEFAULT NULL)
+--      to atomically delete a non-protected user, release external escrow,
+--      delete all owned cards via public.delete_card_with_cascade_atomic,
+--      delete dependent records (notifications, reviews, mappings, etc.),
+--      log to admin_audit_logs, and return email, firebase_uids,
+--      public_asset_urls, public_asset_paths, and proof_storage_paths.
 --   3. Adds public.admin_update_user_moderation_atomic(...) and
 --      public.admin_update_card_status_atomic(...) so every ban, restriction,
---      admin promotion/demotion, pin, and suspension is logged in
+--      admin promotion/demotion, pin, suspension, and pause is logged in
 --      public.admin_audit_logs and returns linked firebase_uids.
---   4. Ensures storage.objects policies allow platform admins to read and delete
---      files in both public-assets and proofs buckets.
+--   4. Adds testhub_storage_admin_select_all on storage.objects (public-assets &
+--      proofs) and updates testhub_proofs_private_delete so admins can read
+--      and delete files in both public-assets and proofs buckets.
 -- ============================================================================
 
--- 1. Atomic Admin User Deletion RPC (DB + Audit + Storage/UID Manifest)
-CREATE OR REPLACE FUNCTION public.admin_delete_user_atomic(
-  p_target_user_id text,
-  p_actor_id text DEFAULT NULL
-)
-RETURNS jsonb
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $$
-DECLARE
-  v_caller text := COALESCE(NULLIF(trim(COALESCE(public.firebase_uid(), '')), ''), NULLIF(trim(COALESCE(p_actor_id, '')), ''));
-  v_is_service boolean := (
-    current_user IN ('postgres', 'supabase_admin', 'service_role')
-    OR COALESCE(auth.role(), '') = 'service_role'
-  );
-  v_is_admin boolean := public.is_app_admin();
-  v_clean_target text := trim(COALESCE(p_target_user_id, ''));
-  v_target public.users%ROWTYPE;
-  v_firebase_uids text[] := ARRAY[]::text[];
-  v_public_asset_paths text[] := ARRAY[]::text[];
-  v_proof_paths text[] := ARRAY[]::text[];
-  v_card RECORD;
-  v_task RECORD;
-  v_released_total integer := 0;
-  v_owner_wallet public.user_wallets%ROWTYPE;
-BEGIN
-  PERFORM set_config('testhub.internal_call', 'on', true);
-
-  IF NOT v_is_service AND NOT v_is_admin THEN
-    RAISE EXCEPTION 'Forbidden: platform admin access required to delete user accounts';
-  END IF;
-
-  IF v_clean_target = '' THEN
-    RAISE EXCEPTION 'Target user ID is required';
-  END IF;
-
-  IF v_caller IS NOT NULL AND v_clean_target = v_caller THEN
-    RAISE EXCEPTION 'Forbidden: cannot delete active admin account';
-  END IF;
-
-  SELECT * INTO v_target
-  FROM public.users
-  WHERE id = v_clean_target
-  FOR UPDATE;
-
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object(
-      'deleted', true,
-      'already_missing', true,
-      'user_id', v_clean_target,
-      'firebase_uids', jsonb_build_array(v_clean_target),
-      'public_asset_paths', '[]'::jsonb,
-      'proof_storage_paths', '[]'::jsonb
-    );
-  END IF;
-
-  IF lower(trim(COALESCE(v_target.email, ''))) = 'abd362103@gmail.com' THEN
-    RAISE EXCEPTION 'Forbidden: primary platform admin account cannot be deleted';
-  END IF;
-
-  -- Collect all linked Firebase UIDs (primary ID + any mapped firebase_uids)
-  SELECT COALESCE(
-    ARRAY(
-      SELECT DISTINCT uid_val
-      FROM (
-        SELECT v_clean_target AS uid_val
-        UNION ALL
-        SELECT m.firebase_uid AS uid_val
-        FROM public.user_identity_mappings m
-        WHERE m.user_id = v_clean_target
-      ) s
-      WHERE uid_val IS NOT NULL AND trim(uid_val) <> ''
-    ),
-    ARRAY[v_clean_target]
-  )
-  INTO v_firebase_uids;
-
-  -- Collect public-assets paths (avatar + owned card icons)
-  SELECT COALESCE(
-    ARRAY(
-      SELECT DISTINCT asset_val
-      FROM (
-        SELECT NULLIF(trim(COALESCE(v_target.avatar_url, '')), '') AS asset_val
-        UNION ALL
-        SELECT NULLIF(trim(COALESCE(c.app_icon_url, '')), '') AS asset_val
-        FROM public.cards c
-        WHERE c.owner_id = v_clean_target
-      ) a
-      WHERE asset_val IS NOT NULL
-    ),
-    ARRAY[]::text[]
-  )
-  INTO v_public_asset_paths;
-
-  -- Collect all proofs storage paths associated with this user or their cards
-  SELECT COALESCE(
-    ARRAY(
-      SELECT DISTINCT p_path
-      FROM (
-        SELECT ip.storage_path AS p_path
-        FROM public.individual_proofs ip
-        WHERE ip.tester_id = v_clean_target
-           OR ip.app_owner_id = v_clean_target
-           OR ip.card_id IN (SELECT id FROM public.cards WHERE owner_id = v_clean_target)
-        UNION ALL
-        SELECT ipa.storage_path AS p_path
-        FROM public.individual_proof_attempts ipa
-        JOIN public.individual_proofs ip ON ip.id = ipa.proof_id
-        WHERE ip.tester_id = v_clean_target
-           OR ip.app_owner_id = v_clean_target
-           OR ip.card_id IN (SELECT id FROM public.cards WHERE owner_id = v_clean_target)
-      ) ps
-      WHERE p_path IS NOT NULL AND trim(p_path) <> ''
-    ),
-    ARRAY[]::text[]
-  )
-  INTO v_proof_paths;
-
-  -- Release reserved escrow back to external app owners for tasks where target was tester
-  FOR v_task IN
-    SELECT *
-    FROM public.individual_test_tasks
-    WHERE tester_id = v_clean_target
-      AND app_owner_id <> v_clean_target
-      AND reserved_stars_remaining > 0
-    FOR UPDATE
-  LOOP
-    v_owner_wallet := public.ensure_user_wallet(v_task.app_owner_id);
-    UPDATE public.user_wallets
-    SET reserved_stars = GREATEST(0, reserved_stars - v_task.reserved_stars_remaining),
-        available_stars = available_stars + LEAST(v_task.reserved_stars_remaining, v_owner_wallet.reserved_stars),
-        updated_at = now()
-    WHERE user_id = v_task.app_owner_id
-    RETURNING * INTO v_owner_wallet;
-
-    INSERT INTO public.star_transactions (
-      user_id, card_id, tx_type, stars_delta, reserved_delta,
-      balance_after, reserved_after, reason
-    ) VALUES (
-      v_task.app_owner_id, v_task.card_id, 'escrow_release',
-      v_task.reserved_stars_remaining, -v_task.reserved_stars_remaining,
-      v_owner_wallet.available_stars, v_owner_wallet.reserved_stars,
-      'استرداد نجوم الضمان المحجوزة عند حذف حساب مختبر'
-    );
-  END LOOP;
-
-  -- Delete dependent rows cleanly
-  IF to_regclass('public.reviews') IS NOT NULL THEN
-    DELETE FROM public.reviews
-    WHERE reviewer_id = v_clean_target
-       OR reviewed_user_id = v_clean_target
-       OR card_id IN (SELECT id FROM public.cards WHERE owner_id = v_clean_target)
-       OR target_card_id IN (SELECT id FROM public.cards WHERE owner_id = v_clean_target);
-  END IF;
-
-  IF to_regclass('public.notifications') IS NOT NULL THEN
-    DELETE FROM public.notifications WHERE user_id = v_clean_target;
-  END IF;
-
-  DELETE FROM public.individual_proof_attempts
-  WHERE proof_id IN (
-    SELECT id FROM public.individual_proofs
-    WHERE tester_id = v_clean_target
-       OR app_owner_id = v_clean_target
-       OR card_id IN (SELECT id FROM public.cards WHERE owner_id = v_clean_target)
-  );
-
-  DELETE FROM public.individual_proofs
-  WHERE tester_id = v_clean_target
-     OR app_owner_id = v_clean_target
-     OR card_id IN (SELECT id FROM public.cards WHERE owner_id = v_clean_target);
-
-  DELETE FROM public.individual_test_tasks
-  WHERE tester_id = v_clean_target
-     OR app_owner_id = v_clean_target
-     OR card_id IN (SELECT id FROM public.cards WHERE owner_id = v_clean_target);
-
-  DELETE FROM public.user_violations
-  WHERE user_id = v_clean_target OR beneficiary_owner_id = v_clean_target;
-
-  DELETE FROM public.star_transfers
-  WHERE from_user_id = v_clean_target OR to_user_id = v_clean_target;
-
-  DELETE FROM public.star_transactions
-  WHERE user_id = v_clean_target OR counterparty_user_id = v_clean_target;
-
-  DELETE FROM public.user_wallets WHERE user_id = v_clean_target;
-
-  FOR v_card IN
-    SELECT id FROM public.cards WHERE owner_id = v_clean_target FOR UPDATE
-  LOOP
-    DELETE FROM public.cards WHERE id = v_card.id;
-  END LOOP;
-
-  DELETE FROM public.user_identity_mappings
-  WHERE user_id = v_clean_target OR firebase_uid = v_clean_target;
-
-  DELETE FROM public.users WHERE id = v_clean_target;
-
-  IF to_regclass('public.admin_audit_logs') IS NOT NULL THEN
-    INSERT INTO public.admin_audit_logs (actor_id, action_type, target_user_id, details)
-    VALUES (
-      COALESCE(v_caller, 'service_role'),
-      'admin_delete_user',
-      v_clean_target,
-      jsonb_build_object(
-        'email', v_target.email,
-        'name', v_target.name,
-        'firebase_uids_count', COALESCE(array_length(v_firebase_uids, 1), 0),
-        'public_asset_paths_count', COALESCE(array_length(v_public_asset_paths, 1), 0),
-        'proof_paths_count', COALESCE(array_length(v_proof_paths, 1), 0)
-      )
-    );
-  END IF;
-
-  RETURN jsonb_build_object(
-    'deleted', true,
-    'already_missing', false,
-    'user_id', v_clean_target,
-    'email', v_target.email,
-    'firebase_uids', to_jsonb(v_firebase_uids),
-    'public_asset_paths', to_jsonb(v_public_asset_paths),
-    'proof_storage_paths', to_jsonb(v_proof_paths)
-  );
-END;
-$$;
-
-REVOKE ALL ON FUNCTION public.admin_delete_user_atomic(text, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.admin_delete_user_atomic(text, text) TO authenticated, service_role;
-
--- 2. Update delete_card_with_cascade_atomic to return proof_storage_paths
+-- 1. Update delete_card_with_cascade_atomic to return proof_storage_paths
 CREATE OR REPLACE FUNCTION public.delete_card_with_cascade_atomic(p_card_id text)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -255,9 +29,14 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_uid text := public.firebase_uid();
+  v_uid text := NULLIF(trim(COALESCE(public.firebase_uid(), '')), '');
+  v_is_service boolean := (
+    current_user IN ('postgres', 'supabase_admin', 'service_role')
+    OR COALESCE(auth.role(), '') = 'service_role'
+  );
+  v_is_internal boolean := (COALESCE(current_setting('testhub.internal_call', true), '') = 'on');
   v_is_admin boolean := public.is_app_admin();
-  v_can_manage_cards boolean := v_is_admin OR public.has_staff_permission('manage_cards');
+  v_can_manage_cards boolean := v_is_service OR v_is_internal OR v_is_admin OR public.has_staff_permission('manage_cards');
   v_clean_card_id text := trim(COALESCE(p_card_id, ''));
   v_card public.cards%ROWTYPE;
   v_task RECORD;
@@ -265,14 +44,15 @@ DECLARE
   v_owner_wallet public.user_wallets%ROWTYPE;
   v_previous_icon text := '';
   v_proof_paths text[] := ARRAY[]::text[];
+  v_actor_for_log text := COALESCE(v_uid, 'service_role');
 BEGIN
   PERFORM set_config('testhub.internal_call', 'on', true);
 
-  IF v_uid IS NULL THEN
+  IF NOT v_is_service AND NOT v_is_internal AND v_uid IS NULL THEN
     RAISE EXCEPTION 'Unauthorized: Firebase authentication required';
   END IF;
 
-  IF NOT v_is_admin AND NOT public.is_user_active_account() THEN
+  IF NOT v_is_service AND NOT v_is_internal AND NOT v_is_admin AND NOT public.is_user_active_account() THEN
     RAISE EXCEPTION 'Forbidden: restricted or banned accounts cannot delete applications';
   END IF;
 
@@ -299,7 +79,7 @@ BEGIN
 
   v_previous_icon := COALESCE(v_card.app_icon_url, '');
 
-  -- Collect proof screenshot storage paths before CASCADE delete
+  -- Collect distinct proof screenshot storage paths before CASCADE delete
   SELECT COALESCE(
     ARRAY(
       SELECT DISTINCT p_path
@@ -353,11 +133,13 @@ BEGIN
 
   DELETE FROM public.cards WHERE id = v_card.id;
 
-  IF v_can_manage_cards AND to_regclass('public.admin_audit_logs') IS NOT NULL THEN
+  IF NOT v_is_internal
+     AND (v_is_service OR v_is_admin OR public.has_staff_permission('manage_cards'))
+     AND to_regclass('public.admin_audit_logs') IS NOT NULL THEN
     INSERT INTO public.admin_audit_logs (actor_id, action_type, target_user_id, target_card_id, details)
     VALUES (
-      v_uid,
-      CASE WHEN v_is_admin THEN 'admin_delete_card' ELSE 'staff_delete_card' END,
+      v_actor_for_log,
+      CASE WHEN v_is_admin OR v_is_service THEN 'admin_delete_card' ELSE 'staff_delete_card' END,
       v_card.owner_id,
       v_card.id,
       jsonb_build_object(
@@ -373,6 +155,7 @@ BEGIN
     'already_missing', false,
     'card_id', v_card.id,
     'app_id', v_card.id,
+    'owner_id', v_card.owner_id,
     'previous_icon_url', v_previous_icon,
     'proof_storage_paths', to_jsonb(v_proof_paths),
     'released_stars', v_released_total
@@ -381,7 +164,236 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.delete_card_with_cascade_atomic(text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.delete_card_with_cascade_atomic(text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.delete_card_with_cascade_atomic(text) TO authenticated, service_role;
+
+-- 2. Atomic Admin User Deletion RPC (DB + Cascade Cards + Audit + Storage/UID Manifest)
+CREATE OR REPLACE FUNCTION public.admin_delete_user_atomic(
+  p_target_user_id text,
+  p_actor_id text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_caller text := COALESCE(NULLIF(trim(COALESCE(public.firebase_uid(), '')), ''), NULLIF(trim(COALESCE(p_actor_id, '')), ''));
+  v_is_service boolean := (
+    current_user IN ('postgres', 'supabase_admin', 'service_role')
+    OR COALESCE(auth.role(), '') = 'service_role'
+  );
+  v_is_admin boolean := public.is_app_admin();
+  v_clean_target text := trim(COALESCE(p_target_user_id, ''));
+  v_target public.users%ROWTYPE;
+  v_firebase_uids text[] := ARRAY[]::text[];
+  v_public_asset_urls text[] := ARRAY[]::text[];
+  v_proof_paths text[] := ARRAY[]::text[];
+  v_card RECORD;
+  v_task RECORD;
+  v_owner_wallet public.user_wallets%ROWTYPE;
+BEGIN
+  PERFORM set_config('testhub.internal_call', 'on', true);
+
+  IF NOT v_is_service AND NOT v_is_admin THEN
+    RAISE EXCEPTION 'Forbidden: platform admin access required to delete user accounts';
+  END IF;
+
+  IF v_clean_target = '' THEN
+    RAISE EXCEPTION 'Target user ID is required';
+  END IF;
+
+  IF v_caller IS NOT NULL AND v_clean_target = v_caller THEN
+    RAISE EXCEPTION 'Forbidden: cannot delete active admin account';
+  END IF;
+
+  SELECT * INTO v_target
+  FROM public.users
+  WHERE id = v_clean_target
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object(
+      'deleted', true,
+      'already_missing', true,
+      'user_id', v_clean_target,
+      'email', '',
+      'firebase_uids', jsonb_build_array(v_clean_target),
+      'public_asset_urls', '[]'::jsonb,
+      'public_asset_paths', '[]'::jsonb,
+      'proof_storage_paths', '[]'::jsonb
+    );
+  END IF;
+
+  IF lower(trim(COALESCE(v_target.email, ''))) = 'abd362103@gmail.com' THEN
+    RAISE EXCEPTION 'Forbidden: primary platform admin account cannot be deleted';
+  END IF;
+
+  -- Collect all linked Firebase UIDs (primary ID + any mapped firebase_uids)
+  SELECT COALESCE(
+    ARRAY(
+      SELECT DISTINCT uid_val
+      FROM (
+        SELECT v_clean_target AS uid_val
+        UNION ALL
+        SELECT m.firebase_uid AS uid_val
+        FROM public.user_identity_mappings m
+        WHERE m.user_id = v_clean_target
+      ) s
+      WHERE uid_val IS NOT NULL AND trim(uid_val) <> ''
+    ),
+    ARRAY[v_clean_target]
+  )
+  INTO v_firebase_uids;
+
+  -- Collect public-assets URLs/paths (avatar + owned card icons)
+  SELECT COALESCE(
+    ARRAY(
+      SELECT DISTINCT asset_val
+      FROM (
+        SELECT NULLIF(trim(COALESCE(v_target.avatar_url, '')), '') AS asset_val
+        UNION ALL
+        SELECT NULLIF(trim(COALESCE(c.app_icon_url, '')), '') AS asset_val
+        FROM public.cards c
+        WHERE c.owner_id = v_clean_target
+      ) a
+      WHERE asset_val IS NOT NULL
+    ),
+    ARRAY[]::text[]
+  )
+  INTO v_public_asset_urls;
+
+  -- Collect all proofs storage paths associated with this user or their cards
+  SELECT COALESCE(
+    ARRAY(
+      SELECT DISTINCT p_path
+      FROM (
+        SELECT ip.storage_path AS p_path
+        FROM public.individual_proofs ip
+        WHERE ip.tester_id = v_clean_target
+           OR ip.app_owner_id = v_clean_target
+           OR ip.card_id IN (SELECT id FROM public.cards WHERE owner_id = v_clean_target)
+        UNION ALL
+        SELECT ipa.storage_path AS p_path
+        FROM public.individual_proof_attempts ipa
+        JOIN public.individual_proofs ip ON ip.id = ipa.proof_id
+        WHERE ip.tester_id = v_clean_target
+           OR ip.app_owner_id = v_clean_target
+           OR ip.card_id IN (SELECT id FROM public.cards WHERE owner_id = v_clean_target)
+      ) ps
+      WHERE p_path IS NOT NULL AND trim(p_path) <> ''
+    ),
+    ARRAY[]::text[]
+  )
+  INTO v_proof_paths;
+
+  -- Release reserved escrow back to external app owners for tasks where target was tester
+  FOR v_task IN
+    SELECT *
+    FROM public.individual_test_tasks
+    WHERE tester_id = v_clean_target
+      AND app_owner_id <> v_clean_target
+      AND reserved_stars_remaining > 0
+    FOR UPDATE
+  LOOP
+    v_owner_wallet := public.ensure_user_wallet(v_task.app_owner_id);
+    UPDATE public.user_wallets
+    SET reserved_stars = GREATEST(0, reserved_stars - v_task.reserved_stars_remaining),
+        available_stars = available_stars + LEAST(v_task.reserved_stars_remaining, v_owner_wallet.reserved_stars),
+        updated_at = now()
+    WHERE user_id = v_task.app_owner_id
+    RETURNING * INTO v_owner_wallet;
+
+    INSERT INTO public.star_transactions (
+      user_id, card_id, tx_type, stars_delta, reserved_delta,
+      balance_after, reserved_after, reason
+    ) VALUES (
+      v_task.app_owner_id, v_task.card_id, 'escrow_release',
+      v_task.reserved_stars_remaining, -v_task.reserved_stars_remaining,
+      v_owner_wallet.available_stars, v_owner_wallet.reserved_stars,
+      'استرداد نجوم الضمان المحجوزة عند حذف حساب مختبر'
+    );
+  END LOOP;
+
+  -- Delete all owned cards via public.delete_card_with_cascade_atomic
+  FOR v_card IN
+    SELECT id FROM public.cards WHERE owner_id = v_clean_target FOR UPDATE
+  LOOP
+    PERFORM public.delete_card_with_cascade_atomic(v_card.id);
+  END LOOP;
+
+  -- Delete remaining dependent rows cleanly
+  IF to_regclass('public.reviews') IS NOT NULL THEN
+    DELETE FROM public.reviews
+    WHERE reviewer_id = v_clean_target
+       OR reviewed_user_id = v_clean_target;
+  END IF;
+
+  IF to_regclass('public.notifications') IS NOT NULL THEN
+    DELETE FROM public.notifications WHERE user_id = v_clean_target;
+  END IF;
+
+  DELETE FROM public.individual_proof_attempts
+  WHERE proof_id IN (
+    SELECT id FROM public.individual_proofs
+    WHERE tester_id = v_clean_target
+       OR app_owner_id = v_clean_target
+  );
+
+  DELETE FROM public.individual_proofs
+  WHERE tester_id = v_clean_target
+     OR app_owner_id = v_clean_target;
+
+  DELETE FROM public.individual_test_tasks
+  WHERE tester_id = v_clean_target
+     OR app_owner_id = v_clean_target;
+
+  DELETE FROM public.user_violations
+  WHERE user_id = v_clean_target OR beneficiary_owner_id = v_clean_target;
+
+  DELETE FROM public.star_transfers
+  WHERE from_user_id = v_clean_target OR to_user_id = v_clean_target;
+
+  DELETE FROM public.star_transactions
+  WHERE user_id = v_clean_target OR counterparty_user_id = v_clean_target;
+
+  DELETE FROM public.user_wallets WHERE user_id = v_clean_target;
+
+  DELETE FROM public.user_identity_mappings
+  WHERE user_id = v_clean_target OR firebase_uid = v_clean_target;
+
+  DELETE FROM public.users WHERE id = v_clean_target;
+
+  IF to_regclass('public.admin_audit_logs') IS NOT NULL THEN
+    INSERT INTO public.admin_audit_logs (actor_id, action_type, target_user_id, details)
+    VALUES (
+      COALESCE(v_caller, 'service_role'),
+      'admin_delete_user',
+      v_clean_target,
+      jsonb_build_object(
+        'email', v_target.email,
+        'name', v_target.name,
+        'firebase_uids_count', COALESCE(array_length(v_firebase_uids, 1), 0),
+        'public_asset_urls_count', COALESCE(array_length(v_public_asset_urls, 1), 0),
+        'proof_paths_count', COALESCE(array_length(v_proof_paths, 1), 0)
+      )
+    );
+  END IF;
+
+  RETURN jsonb_build_object(
+    'deleted', true,
+    'already_missing', false,
+    'user_id', v_clean_target,
+    'email', COALESCE(v_target.email, ''),
+    'firebase_uids', to_jsonb(v_firebase_uids),
+    'public_asset_urls', to_jsonb(v_public_asset_urls),
+    'public_asset_paths', to_jsonb(v_public_asset_urls),
+    'proof_storage_paths', to_jsonb(v_proof_paths)
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.admin_delete_user_atomic(text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_delete_user_atomic(text, text) TO authenticated, service_role;
 
 -- 3. Atomic User Moderation & Admin Role Update RPC with Audit Logging
 CREATE OR REPLACE FUNCTION public.admin_update_user_moderation_atomic(
@@ -485,6 +497,7 @@ BEGIN
 
   RETURN jsonb_build_object(
     'user', to_jsonb(v_updated),
+    'email', COALESCE(v_updated.email, ''),
     'firebase_uids', to_jsonb(v_firebase_uids)
   );
 END;
@@ -556,7 +569,7 @@ BEGIN
   RETURNING * INTO v_updated;
 
   IF v_can_manage_cards
-     AND (p_is_pinned IS NOT NULL OR p_is_suspended IS NOT NULL)
+     AND (p_is_pinned IS NOT NULL OR p_is_suspended IS NOT NULL OR p_is_paused IS NOT NULL)
      AND to_regclass('public.admin_audit_logs') IS NOT NULL THEN
     INSERT INTO public.admin_audit_logs (actor_id, action_type, target_user_id, target_card_id, details)
     VALUES (
@@ -579,9 +592,18 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.admin_update_card_status_atomic(text, boolean, boolean, boolean) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.admin_update_card_status_atomic(text, boolean, boolean, boolean) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_update_card_status_atomic(text, boolean, boolean, boolean) TO authenticated, service_role;
 
--- 5. Storage Objects Policies: Ensure Admin Read & Delete Access on public-assets & proofs
+-- 5. Storage Objects Policies: Admin Select All & Delete Access on public-assets & proofs
+DROP POLICY IF EXISTS testhub_storage_admin_select_all ON storage.objects;
+CREATE POLICY testhub_storage_admin_select_all ON storage.objects
+  FOR SELECT
+  TO authenticated
+  USING (
+    bucket_id IN ('public-assets', 'proofs')
+    AND public.is_app_admin()
+  );
+
 DROP POLICY IF EXISTS testhub_storage_public_read ON storage.objects;
 CREATE POLICY testhub_storage_public_read ON storage.objects
   FOR SELECT

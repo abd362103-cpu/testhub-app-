@@ -136,6 +136,16 @@ async function removeStorageManifest(
   return removed;
 }
 
+function resolveOptionalBoolean(
+  body: Record<string, unknown>,
+  snakeKey: string,
+  camelKey: string
+): boolean | null {
+  if (typeof body[snakeKey] === "boolean") return body[snakeKey] as boolean;
+  if (typeof body[camelKey] === "boolean") return body[camelKey] as boolean;
+  return null;
+}
+
 serve(async (req) => {
   const { headers: corsHeaders, originAllowed } = buildCorsHeaders(req);
 
@@ -276,7 +286,7 @@ serve(async (req) => {
         });
       }
 
-      const targetUserId = typeof body.target_user_id === "string" ? body.target_user_id.trim() : "";
+      const targetUserId = String(body.target_user_id || body.targetUserId || "").trim();
       if (!targetUserId || targetUserId === resolvedCallerId) {
         return new Response(JSON.stringify({ error: "Invalid target_user_id" }), {
           status: 400,
@@ -296,7 +306,10 @@ serve(async (req) => {
         );
       }
 
-      const removedPublic = await removeStorageManifest("public-assets", rpcData.public_asset_paths);
+      const removedPublic = await removeStorageManifest(
+        "public-assets",
+        rpcData.public_asset_urls ?? rpcData.public_asset_paths
+      );
       const removedProofs = await removeStorageManifest("proofs", rpcData.proof_storage_paths);
 
       const firebaseUids: string[] = Array.isArray(rpcData.firebase_uids)
@@ -304,13 +317,30 @@ serve(async (req) => {
         : [targetUserId];
 
       let firebaseUsersDeleted = 0;
+      const deletedSet = new Set<string>();
       for (const uid of firebaseUids) {
         try {
           await admin.auth().deleteUser(uid);
+          deletedSet.add(uid);
           firebaseUsersDeleted += 1;
         } catch (fbErr: any) {
           if (fbErr?.code !== "auth/user-not-found") {
             console.warn(`Firebase deleteUser warning (${uid}):`, fbErr?.message || fbErr);
+          }
+        }
+      }
+
+      const targetEmail = typeof rpcData.email === "string" ? rpcData.email.trim().toLowerCase() : "";
+      if (targetEmail && targetEmail !== "abd362103@gmail.com") {
+        try {
+          const userByEmail = await admin.auth().getUserByEmail(targetEmail);
+          if (userByEmail?.uid && !deletedSet.has(userByEmail.uid)) {
+            await admin.auth().deleteUser(userByEmail.uid);
+            firebaseUsersDeleted += 1;
+          }
+        } catch (fbErr: any) {
+          if (fbErr?.code !== "auth/user-not-found") {
+            console.warn(`Firebase getUserByEmail/deleteUser fallback warning:`, fbErr?.message || fbErr);
           }
         }
       }
@@ -338,7 +368,7 @@ serve(async (req) => {
         });
       }
 
-      const targetUserId = typeof body.target_user_id === "string" ? body.target_user_id.trim() : "";
+      const targetUserId = String(body.target_user_id || body.targetUserId || "").trim();
       if (!targetUserId || targetUserId === resolvedCallerId) {
         return new Response(JSON.stringify({ error: "Invalid target_user_id" }), {
           status: 400,
@@ -346,9 +376,9 @@ serve(async (req) => {
         });
       }
 
-      const nextIsAdmin = typeof body.is_admin === "boolean" ? body.is_admin : null;
-      const nextIsBanned = typeof body.is_banned === "boolean" ? body.is_banned : null;
-      const nextIsRestricted = typeof body.is_restricted === "boolean" ? body.is_restricted : null;
+      const nextIsAdmin = resolveOptionalBoolean(body, "is_admin", "isAdmin");
+      const nextIsBanned = resolveOptionalBoolean(body, "is_banned", "isBanned");
+      const nextIsRestricted = resolveOptionalBoolean(body, "is_restricted", "isRestricted");
 
       if (nextIsAdmin !== null && !isAdmin) {
         return new Response(JSON.stringify({ error: "Forbidden: only admin can alter is_admin" }), {
@@ -380,6 +410,7 @@ serve(async (req) => {
         const firebaseUids: string[] = Array.isArray(rpcData.firebase_uids)
           ? rpcData.firebase_uids.map((u: unknown) => String(u || "").trim()).filter(Boolean)
           : [targetUserId];
+        const updatedSet = new Set<string>();
 
         for (const uid of firebaseUids) {
           try {
@@ -387,10 +418,34 @@ serve(async (req) => {
             if (nextIsBanned) {
               await admin.auth().revokeRefreshTokens(uid);
             }
+            updatedSet.add(uid);
             firebaseUsersUpdated += 1;
           } catch (fbErr: any) {
             if (fbErr?.code !== "auth/user-not-found") {
               console.warn(`Firebase updateUser/revoke warning (${uid}):`, fbErr?.message || fbErr);
+            }
+          }
+        }
+
+        const targetEmail =
+          typeof rpcData.email === "string"
+            ? rpcData.email.trim().toLowerCase()
+            : typeof rpcData.user?.email === "string"
+              ? rpcData.user.email.trim().toLowerCase()
+              : "";
+        if (firebaseUsersUpdated === 0 && targetEmail && targetEmail !== "abd362103@gmail.com") {
+          try {
+            const fbUser = await admin.auth().getUserByEmail(targetEmail);
+            if (fbUser?.uid && !updatedSet.has(fbUser.uid)) {
+              await admin.auth().updateUser(fbUser.uid, { disabled: nextIsBanned });
+              if (nextIsBanned) {
+                await admin.auth().revokeRefreshTokens(fbUser.uid);
+              }
+              firebaseUsersUpdated += 1;
+            }
+          } catch (fbErr: any) {
+            if (fbErr?.code !== "auth/user-not-found") {
+              console.warn(`Firebase getUserByEmail/updateUser warning:`, fbErr?.message || fbErr);
             }
           }
         }
@@ -401,6 +456,92 @@ serve(async (req) => {
           success: true,
           user: rpcData.user,
           firebase_users_updated: firebaseUsersUpdated,
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (action === "delete_card") {
+      const cardId = String(body.card_id || body.cardId || "").trim();
+      if (!cardId) {
+        return new Response(JSON.stringify({ error: "card_id is required" }), {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      const { data: cardRow } = await supabaseAdmin
+        .from("cards")
+        .select("id, owner_id, app_name")
+        .eq("id", cardId)
+        .maybeSingle();
+
+      if (cardRow) {
+        const isOwner = cardRow.owner_id === resolvedCallerId;
+        if (!canManageCards && !isOwner) {
+          return new Response(
+            JSON.stringify({ error: "Forbidden: card owner or manage_cards permission required" }),
+            { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+        if (!isAdmin && callerUser.is_restricted) {
+          return new Response(
+            JSON.stringify({ error: "Forbidden: restricted accounts cannot delete applications" }),
+            { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+      } else if (!canManageCards) {
+        return new Response(
+          JSON.stringify({ error: "Forbidden: manage_cards permission required" }),
+          { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
+        "delete_card_with_cascade_atomic",
+        { p_card_id: cardId }
+      );
+
+      if (rpcErr || !rpcData) {
+        return new Response(
+          JSON.stringify({ error: rpcErr?.message || "Atomic card deletion failed" }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const previousIconUrl =
+        typeof rpcData.previous_icon_url === "string" ? rpcData.previous_icon_url : "";
+      const removedPublic = await removeStorageManifest(
+        "public-assets",
+        previousIconUrl ? [previousIconUrl] : []
+      );
+      const removedProofs = await removeStorageManifest("proofs", rpcData.proof_storage_paths);
+
+      if (canManageCards && !rpcData.already_missing) {
+        await supabaseAdmin
+          .from("admin_audit_logs")
+          .insert({
+            actor_id: resolvedCallerId,
+            action_type: isAdmin ? "admin_delete_card" : "staff_delete_card",
+            target_user_id: cardRow?.owner_id ?? rpcData.owner_id ?? null,
+            target_card_id: cardId,
+            details: {
+              app_name: cardRow?.app_name || null,
+              released_stars: Number(rpcData.released_stars ?? 0),
+              storage_removed: { public_assets: removedPublic, proofs: removedProofs },
+            },
+          })
+          .then(() => {}, () => {});
+      }
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          ...rpcData,
+          storage_removed: {
+            public_assets: removedPublic,
+            proofs: removedProofs,
+          },
         }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );

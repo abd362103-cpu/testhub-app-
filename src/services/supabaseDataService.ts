@@ -1,7 +1,5 @@
 import {
   supabase,
-  supabaseUrl,
-  supabaseAnonKey,
   isSupabaseConfigured,
   getValidatedFirebaseIdToken,
   formatSupabaseError,
@@ -1434,10 +1432,10 @@ export class SupabaseDataService {
     };
   }
 
-  private async callAdminSyncEdgeFunction(
+  private async invokeAdminSyncAction(
     payload: Record<string, unknown>
   ): Promise<{ available: boolean; data?: any }> {
-    if (!isSupabaseConfigured || !supabaseUrl) {
+    if (!isSupabaseConfigured) {
       return { available: false };
     }
     const idToken = await getValidatedFirebaseIdToken(true);
@@ -1445,36 +1443,56 @@ export class SupabaseDataService {
       throw new Error('Firebase authentication required');
     }
 
-    const functionUrl = `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/admin-sync-action`;
-    let response: Response;
+    let data: any = null;
+    let error: any = null;
     try {
-      response = await fetch(functionUrl, {
-        method: 'POST',
+      const res = await supabase.functions.invoke('admin-sync-action', {
+        body: payload,
         headers: {
-          'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
-          ...(supabaseAnonKey ? { apikey: supabaseAnonKey } : {}),
         },
-        body: JSON.stringify(payload),
       });
-    } catch {
-      return { available: false };
-    }
-
-    if (response.status === 404) {
-      return { available: false };
-    }
-
-    const parsed = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const errMsg = String(parsed?.error || parsed?.message || 'فشل تنفيذ الإجراء الإداري المتزامن.');
-      if (response.status === 500 && errMsg.includes('Server configuration error')) {
+      data = res.data;
+      error = res.error;
+    } catch (invokeErr: any) {
+      const errName = String(invokeErr?.name || '');
+      const errMsg = String(invokeErr?.message || '');
+      if (errName === 'FunctionsFetchError' || errMsg.includes('404')) {
         return { available: false };
       }
-      throw new Error(formatSupabaseError({ message: errMsg }, 'فشل تنفيذ الإجراء الإداري المتزامن.'));
+      throw new Error(formatSupabaseError(invokeErr, 'فشل تنفيذ الإجراء الإداري المتزامن.'));
     }
 
-    return { available: true, data: parsed };
+    if (error) {
+      const status = Number(error?.context?.status ?? error?.status ?? 0);
+      const errName = String(error?.name || '');
+      let errMsg = String(error?.message || '');
+
+      if (error?.context && typeof error.context.json === 'function') {
+        try {
+          const parsedBody = await error.context.json();
+          if (parsedBody?.error || parsedBody?.message) {
+            errMsg = String(parsedBody.error || parsedBody.message);
+          }
+        } catch {
+          // ignore parse failure
+        }
+      }
+
+      if (
+        status === 404 ||
+        errName === 'FunctionsFetchError' ||
+        (status === 500 && errMsg.includes('Server configuration error'))
+      ) {
+        return { available: false };
+      }
+
+      throw new Error(
+        formatSupabaseError({ message: errMsg }, 'فشل تنفيذ الإجراء الإداري المتزامن.')
+      );
+    }
+
+    return { available: true, data };
   }
 
   public async updateUserModeration(
@@ -1483,19 +1501,21 @@ export class SupabaseDataService {
   ): Promise<void> {
     this.assertAuthenticatedSession('تعديل صلاحيات أو حالة الحساب');
 
-    const edgeRes = await this.callAdminSyncEdgeFunction({
-      action: 'update_user_moderation',
-      target_user_id: userId,
-      ...(partial.isAdmin !== undefined ? { is_admin: partial.isAdmin } : {}),
-      ...(partial.isBanned !== undefined ? { is_banned: partial.isBanned } : {}),
-      ...(partial.isRestricted !== undefined ? { is_restricted: partial.isRestricted } : {}),
-    });
+    if (partial.isBanned !== undefined) {
+      const edgeRes = await this.invokeAdminSyncAction({
+        action: 'update_user_moderation',
+        target_user_id: userId,
+        ...(partial.isAdmin !== undefined ? { is_admin: partial.isAdmin } : {}),
+        ...(partial.isBanned !== undefined ? { is_banned: partial.isBanned } : {}),
+        ...(partial.isRestricted !== undefined ? { is_restricted: partial.isRestricted } : {}),
+      });
 
-    if (edgeRes.available) {
-      if (edgeRes.data?.user) {
-        this.upsertUserCache(mapUserRow(edgeRes.data.user));
+      if (edgeRes.available) {
+        if (edgeRes.data?.user) {
+          this.upsertUserCache(mapUserRow(edgeRes.data.user));
+        }
+        return;
       }
-      return;
     }
 
     const { data: rpcData, error: rpcErr } = await supabase.rpc(
@@ -1594,7 +1614,7 @@ export class SupabaseDataService {
   public async deleteUser(userId: string): Promise<void> {
     this.assertAuthenticatedSession('حذف الحساب');
 
-    const edgeRes = await this.callAdminSyncEdgeFunction({
+    const edgeRes = await this.invokeAdminSyncAction({
       action: 'delete_user',
       target_user_id: userId,
     });
@@ -1613,8 +1633,9 @@ export class SupabaseDataService {
 
     if (!rpcErr && rpcData) {
       const parsed = Array.isArray(rpcData) ? rpcData[0] : rpcData;
-      const publicPaths: string[] = Array.isArray(parsed?.public_asset_paths)
-        ? parsed.public_asset_paths.filter((p: unknown): p is string => typeof p === 'string')
+      const rawPublicAssets = parsed?.public_asset_urls ?? parsed?.public_asset_paths;
+      const publicPaths: string[] = Array.isArray(rawPublicAssets)
+        ? rawPublicAssets.filter((p: unknown): p is string => typeof p === 'string')
         : [];
       const proofPaths: string[] = Array.isArray(parsed?.proof_storage_paths)
         ? parsed.proof_storage_paths.filter((p: unknown): p is string => typeof p === 'string')
@@ -1962,6 +1983,19 @@ export class SupabaseDataService {
   public async deleteCardWithCascade(cardId: string): Promise<void> {
     this.assertAuthenticatedSession('حذف التطبيق');
 
+    const edgeRes = await this.invokeAdminSyncAction({
+      action: 'delete_card',
+      card_id: cardId,
+    });
+
+    if (edgeRes.available) {
+      this.cardsCache = this.cardsCache.filter((c) => c.id !== cardId);
+      this.reviewsCache = this.reviewsCache.filter((rv) => rv.targetCardId !== cardId);
+      this.notifyCardListeners();
+      this.notifyReviewListeners();
+      return;
+    }
+
     const targetCard = this.cardsCache.find((c) => c.id === cardId);
     const fallbackIconUrl = targetCard?.appIcon || '';
 
@@ -1990,11 +2024,6 @@ export class SupabaseDataService {
       await Promise.all(
         proofPaths.map((p) => deleteImageFromStorage(p, 'proofs').catch(() => {}))
       );
-      await this.callAdminSyncEdgeFunction({
-        action: 'cleanup_card_storage',
-        public_asset_paths: previousIconUrl ? [previousIconUrl] : [],
-        proof_storage_paths: proofPaths,
-      }).catch(() => {});
     }
 
     this.cardsCache = this.cardsCache.filter((c) => c.id !== cardId);
