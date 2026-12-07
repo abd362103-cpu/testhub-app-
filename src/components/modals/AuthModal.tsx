@@ -16,6 +16,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { compressAndUploadImage, validateImageFile } from '../../services/imageService';
+import { firebaseAuthService } from '../../services/firebaseDataService';
 import { AppImage } from '../common/AppImage';
 
 export const AuthModal: React.FC = () => {
@@ -93,8 +94,18 @@ export const AuthModal: React.FC = () => {
   if (!isAuthModalOpen) return null;
 
   const switchAuthStep = (step: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'identity_recovery') => {
+    if (authStep === 'identity_recovery' && step !== 'identity_recovery' && !currentUser) {
+      void firebaseAuthService.logout().catch(() => {});
+    }
     setAuthFeedback(null);
     setAuthStep(step);
+  };
+
+  const handleCloseModal = () => {
+    if (authStep === 'identity_recovery' && !currentUser) {
+      void firebaseAuthService.logout().catch(() => {});
+    }
+    setIsAuthModalOpen(false);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -264,7 +275,7 @@ export const AuthModal: React.FC = () => {
         
         {/* Close Button */}
         <button
-          onClick={() => setIsAuthModalOpen(false)}
+          onClick={handleCloseModal}
           className="absolute top-4 left-4 p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
         >
           <X className="w-5 h-5" />

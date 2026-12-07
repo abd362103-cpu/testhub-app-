@@ -666,4 +666,55 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     expect(imageServiceTs).not.toContain('group-proofs');
     expect(imageServiceTs).not.toContain('chat-uploads');
   });
+
+  it('verifies migration 027 enables safe verified-JWT auto-bridging while blocking conflicts and never mutating public.users.id', () => {
+    const m027Path = path.resolve(
+      process.cwd(),
+      'supabase/migrations/20261207000027_testhub_verified_uid_auto_bridge.sql'
+    );
+    const sql027 = fs.readFileSync(m027Path, 'utf8');
+
+    expect(sql027).toContain('CREATE OR REPLACE FUNCTION public.sync_verified_user_profile_atomic(');
+    expect(sql027).toContain('CREATE OR REPLACE FUNCTION public.reconcile_firebase_uid_by_verified_email()');
+    expect(sql027).toContain("NULLIF(v_jwt ->> 'sub', '')");
+    expect(sql027).toContain("NULLIF(v_jwt ->> 'user_id', '')");
+    expect(sql027).toContain('public.firebase_uid()');
+    expect(sql027).toContain('EMAIL_VERIFICATION_REQUIRED');
+    expect(sql027).toContain('IF v_email_match_count > 1 THEN');
+    expect(sql027).toContain('FROM public.user_identity_mappings m');
+    expect(sql027).toContain("'verified_jwt_auto_bridge'");
+    expect(sql027).toContain('IDENTITY_EMAIL_CONFLICT');
+    expect(sql027).toContain(
+      'REVOKE ALL ON FUNCTION public.sync_verified_user_profile_atomic(text, text) FROM PUBLIC, anon;'
+    );
+    expect(sql027).toContain(
+      'GRANT EXECUTE ON FUNCTION public.sync_verified_user_profile_atomic(text, text) TO authenticated;'
+    );
+    expect(sql027).toContain(
+      'REVOKE ALL ON FUNCTION public.reconcile_firebase_uid_by_verified_email() FROM PUBLIC, anon;'
+    );
+    expect(sql027).toContain(
+      'GRANT EXECUTE ON FUNCTION public.reconcile_firebase_uid_by_verified_email() TO authenticated;'
+    );
+    expect(sql027).toContain("NOTIFY pgrst, 'reload schema';");
+
+    const executableSql027 = sql027.replace(/^\s*--.*$/gm, '');
+    expect(executableSql027).not.toMatch(/DELETE\s+FROM\s+public\./i);
+    expect(executableSql027).not.toMatch(/TRUNCATE\s+TABLE/i);
+    expect(executableSql027).not.toMatch(/UPDATE\s+public\.users\s+SET\s+id\b/i);
+    expect(executableSql027).not.toContain('schema_migrations');
+
+    const fbServiceTs = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/services/firebaseDataService.ts'),
+      'utf8'
+    );
+    expect(fbServiceTs).not.toContain('if (isIdentityConflictError(err))');
+
+    const appContextTs = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/context/AppContext.tsx'),
+      'utf8'
+    );
+    const recoveryModalTriggers = appContextTs.match(/setAuthStep\('identity_recovery'\)/g) || [];
+    expect(recoveryModalTriggers.length).toBeGreaterThanOrEqual(4);
+  });
 });

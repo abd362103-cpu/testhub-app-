@@ -142,7 +142,7 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
     expect(supabaseDataMocks.syncFirebaseUser).toHaveBeenCalledTimes(1);
   });
 
-  it('automatically signs out of Firebase if loginWithEmail hits IdentityConflictError', async () => {
+  it('preserves Firebase session if loginWithEmail hits IdentityConflictError so identity_recovery can link the account', async () => {
     const conflictingUser = {
       uid: 'uid_new_conflict',
       email: 'taken@example.com',
@@ -164,10 +164,10 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
       })
     ).rejects.toBeInstanceOf(IdentityConflictError);
 
-    expect(firebaseSdkMocks.signOut).toHaveBeenCalledTimes(1);
+    expect(firebaseSdkMocks.signOut).not.toHaveBeenCalled();
   });
 
-  it('handles Google login verification, success sync, and auto-signOut on IdentityConflictError', async () => {
+  it('handles Google login verification, success sync, and preserves Firebase session on IdentityConflictError', async () => {
     const googleUserOk = {
       uid: 'uid_google_1',
       email: 'google@example.com',
@@ -207,7 +207,7 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
     await expect(firebaseAuthService.loginWithGoogle()).rejects.toBeInstanceOf(
       IdentityConflictError
     );
-    expect(firebaseSdkMocks.signOut).toHaveBeenCalledTimes(1);
+    expect(firebaseSdkMocks.signOut).not.toHaveBeenCalled();
   });
 
   it('handles resendVerificationEmail and password reset cleanly', async () => {
@@ -233,7 +233,7 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
     expect(firebaseSdkMocks.sendEmailVerification).toHaveBeenCalledWith(stillUnverified);
     expect(firebaseSdkMocks.signOut).toHaveBeenCalledTimes(1);
 
-    // Already verified during resend check -> signs out if conflict occurs
+    // Already verified during resend check -> preserves Firebase session if conflict occurs
     const nowVerified = {
       uid: 'uid_conflict_verify',
       email: 'taken@example.com',
@@ -252,7 +252,7 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
         password: 'Password123!',
       })
     ).rejects.toBeInstanceOf(IdentityConflictError);
-    expect(firebaseSdkMocks.signOut).toHaveBeenCalledTimes(2);
+    expect(firebaseSdkMocks.signOut).toHaveBeenCalledTimes(1);
 
     // Password reset
     await firebaseAuthService.sendPasswordReset('reset@example.com');

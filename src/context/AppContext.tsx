@@ -635,6 +635,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           pendingAuthSyncUserRef.current = null;
           syncedFbUidRef.current = null;
           syncedUserUidRef.current = null;
+          supabaseData.resetClientSessionState();
+          resetIndividualStarState();
+          await syncSupabaseRealtimeAuth({ clear: true });
           if (cancelled || gen !== authGenRef.current) return;
           setCurrentUser(null);
           setNotifications([]);
@@ -1331,6 +1334,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return true;
     } catch (err: unknown) {
+      const msg = mapFirebaseErrorMessage(err, 'البريد أو كلمة المرور غير صحيحة.');
       if (isIdentityConflictError(err)) {
         syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
@@ -1338,8 +1342,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         resetIndividualStarState();
         await syncSupabaseRealtimeAuth({ clear: true });
         setCurrentUser(null);
+        setAuthFeedback({ type: 'error', message: msg });
+        setAuthStep('identity_recovery');
+        setIsAuthModalOpen(true);
+        addToast('تعارض في هوية الحساب', msg, 'error');
+        return false;
       }
-      const msg = mapFirebaseErrorMessage(err, 'البريد أو كلمة المرور غير صحيحة.');
       setAuthFeedback({ type: 'error', message: msg });
       addToast('خطأ في تسجيل الدخول', msg, 'error');
       return false;
@@ -1412,6 +1420,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addToast('تنبيه', needCredsMsg, 'warning');
       return false;
     } catch (err: unknown) {
+      const msg = mapFirebaseErrorMessage(err, 'تعذر إعادة إرسال رسالة التحقق حالياً.');
       if (isIdentityConflictError(err)) {
         syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
@@ -1419,8 +1428,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         resetIndividualStarState();
         await syncSupabaseRealtimeAuth({ clear: true });
         setCurrentUser(null);
+        setAuthFeedback({ type: 'error', message: msg });
+        setAuthStep('identity_recovery');
+        setIsAuthModalOpen(true);
+        addToast('تعارض في هوية الحساب', msg, 'error');
+        return false;
       }
-      const msg = mapFirebaseErrorMessage(err, 'تعذر إعادة إرسال رسالة التحقق حالياً.');
       setAuthFeedback({ type: 'error', message: msg });
       addToast('خطأ في الإرسال', msg, 'error');
       return false;
@@ -1551,6 +1564,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn('Google login notification warning:', notifErr);
       }
     } catch (err: unknown) {
+      const msg = mapFirebaseErrorMessage(err, 'فشل تسجيل الدخول عبر Google');
       if (isIdentityConflictError(err)) {
         syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
@@ -1558,8 +1572,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         resetIndividualStarState();
         await syncSupabaseRealtimeAuth({ clear: true });
         setCurrentUser(null);
+        setAuthFeedback({ type: 'error', message: msg });
+        setAuthStep('identity_recovery');
+        setIsAuthModalOpen(true);
+        addToast('تعارض في هوية الحساب', msg, 'error');
+        return;
       }
-      const msg = mapFirebaseErrorMessage(err, 'فشل تسجيل الدخول عبر Google');
       setAuthFeedback({ type: 'error', message: msg });
       addToast('خطأ في Google Login', msg, 'error');
     }

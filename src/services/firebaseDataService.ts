@@ -12,7 +12,7 @@ import {
   reload,
   type FirebaseUser,
 } from './firebase';
-import { isSupabaseConfigured, isIdentityConflictError } from './supabase';
+import { isSupabaseConfigured } from './supabase';
 import { supabaseData } from './supabaseDataService';
 import { compressAndUploadImage, isValidPersistedImageUrl } from './imageService';
 import { UserAccount } from '../types';
@@ -219,18 +219,11 @@ export const firebaseAuthService = {
       };
     }
 
-    try {
-      const synced = await syncVerifiedUserToAccountsStore(userCredential.user, defaultAvatar);
-      return {
-        status: 'verified',
-        user: synced,
-      };
-    } catch (err) {
-      if (isIdentityConflictError(err)) {
-        await signOut(fbAuth).catch(() => {});
-      }
-      throw err;
-    }
+    const synced = await syncVerifiedUserToAccountsStore(userCredential.user, defaultAvatar);
+    return {
+      status: 'verified',
+      user: synced,
+    };
   },
 
   async loginWithGoogle(params?: { defaultAvatar?: string }): Promise<AuthOperationResult> {
@@ -290,9 +283,6 @@ export const firebaseAuthService = {
           user: synced,
         };
       } catch (err: any) {
-        if (isIdentityConflictError(err)) {
-          await signOut(fbAuth).catch(() => {});
-        }
         const msg = String(err?.message || '');
         if (
           msg.includes('Pending promise was never set') ||
@@ -333,15 +323,8 @@ export const firebaseAuthService = {
 
     if (targetUser.emailVerified) {
       await targetUser.getIdToken(true);
-      try {
-        const synced = await syncVerifiedUserToAccountsStore(targetUser, defaultAvatar);
-        return { status: 'already_verified', user: synced };
-      } catch (err) {
-        if (isIdentityConflictError(err)) {
-          await signOut(fbAuth).catch(() => {});
-        }
-        throw err;
-      }
+      const synced = await syncVerifiedUserToAccountsStore(targetUser, defaultAvatar);
+      return { status: 'already_verified', user: synced };
     }
 
     await sendEmailVerification(targetUser);
