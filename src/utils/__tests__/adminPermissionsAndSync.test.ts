@@ -52,6 +52,7 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(sql).toContain('DELETE FROM public.group_daily_proofs WHERE app_id = $1');
     expect(sql).toContain('DELETE FROM public.group_private_messages WHERE app_id = $1');
     expect(sql).toContain('DELETE FROM public.exchange_requests WHERE card_id = $1 OR tester_card_id = $1');
+    expect(sql).toContain("WHEN status = 'active' AND $1 < 15 THEN 'completed'");
     expect(sql).toContain('CREATE POLICY testhub_storage_admin_select_all ON storage.objects');
     expect(sql).toContain('CREATE POLICY testhub_storage_admin_delete_all ON storage.objects');
     expect(sql).toContain('CREATE POLICY testhub_proofs_private_select ON storage.objects');

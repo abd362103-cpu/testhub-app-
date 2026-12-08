@@ -214,11 +214,20 @@ BEGIN
      AND to_regclass('public.group_members') IS NOT NULL
      AND to_regclass('public.test_groups') IS NOT NULL THEN
     FOREACH v_gid IN ARRAY v_affected_group_ids LOOP
-      EXECUTE 'SELECT COUNT(*)::integer FROM public.group_members gm2 WHERE gm2.group_id = $1'
+      EXECUTE 'SELECT LEAST(15, GREATEST(0, COUNT(*)::integer)) FROM public.group_members gm2 WHERE gm2.group_id = $1'
       INTO v_remaining
       USING v_gid;
 
-      EXECUTE 'UPDATE public.test_groups SET member_count = $1, apps_count = $1 WHERE id = $2'
+      EXECUTE $sql$
+        UPDATE public.test_groups
+        SET member_count = $1,
+            apps_count = $1,
+            status = CASE
+              WHEN status = 'active' AND $1 < 15 THEN 'completed'
+              ELSE status
+            END
+        WHERE id = $2
+      $sql$
       USING v_remaining, v_gid;
     END LOOP;
   END IF;
