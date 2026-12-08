@@ -64,6 +64,64 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(policySection).not.toContain('individual_proof_attempts');
   });
 
+  it('Migration 030 provisions standalone individual star schema, all 15 RPCs (preserving 026/027 hardenings), grants, and is wired into deploy-admin-supabase.yml', () => {
+    const sql = readProjectFile(
+      'supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql'
+    );
+    const workflow = readProjectFile('.github/workflows/deploy-admin-supabase.yml');
+
+    const expectedTables = [
+      'star_system_settings',
+      'user_wallets',
+      'individual_test_tasks',
+      'individual_proofs',
+      'individual_proof_attempts',
+      'star_transactions',
+      'star_transfers',
+      'user_violations',
+      'admin_audit_logs',
+    ];
+    for (const tbl of expectedTables) {
+      expect(sql).toContain(`CREATE TABLE IF NOT EXISTS public.${tbl}`);
+    }
+
+    const expectedRpcs = [
+      'get_star_system_settings',
+      'admin_update_star_system_settings',
+      'settle_missed_testing_days_and_grace_atomic',
+      'admin_get_star_dashboard_state',
+      'admin_unfreeze_user_atomic',
+      'admin_restore_card_atomic',
+      'admin_adjust_user_stars_atomic',
+      'review_individual_proof_atomic',
+      'get_my_individual_testing_state',
+      'start_individual_test_task_atomic',
+      'record_individual_task_step_atomic',
+      'submit_individual_proof_atomic',
+      'publish_individual_card_atomic',
+      'admin_get_all_cards',
+      'admin_update_user_governance',
+    ];
+    for (const rpc of expectedRpcs) {
+      expect(sql).toContain(`CREATE OR REPLACE FUNCTION public.${rpc}(`);
+      expect(sql).toContain(`GRANT EXECUTE ON FUNCTION public.${rpc}(`);
+    }
+
+    // Preserves 026 URL regex & 027 firebase_uid bridge
+    expect(sql).toContain('^https://groups\\.google\\.com([/?#].*)?$');
+    expect(sql).toContain('IDENTITY_EMAIL_CONFLICT');
+    expect(sql).not.toContain('CREATE OR REPLACE FUNCTION public.firebase_uid()');
+    expect(sql).not.toContain('DROP POLICY IF EXISTS testhub_proofs_private_select');
+    expect(sql).toContain("NOTIFY pgrst, 'reload schema';");
+
+    expect(workflow).toContain(
+      'supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql'
+    );
+    expect(workflow).toContain(
+      'psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql'
+    );
+  });
+
   it('Edge Function admin-sync-action enforces Firebase RS256 verification, safe Origin CORS, 3-step resolveCallerUser diagnostics, recursive Storage cleanup, and Firebase Auth sync', () => {
     const fn = readProjectFile('supabase/functions/admin-sync-action/index.ts');
 
