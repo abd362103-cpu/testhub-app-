@@ -78,6 +78,7 @@ export const TestCardGrid: React.FC = () => {
     deleteTestCard,
     getUserTrustProfile,
     setIsViolationsModalOpen,
+    addToast,
   } = useApp();
 
   const [search, setSearch] = useState('');
@@ -150,6 +151,12 @@ export const TestCardGrid: React.FC = () => {
     setStartingCardId(cardId);
     try {
       await startTestingApp(cardId);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'حدث خطأ غير متوقع أثناء محاولة بدء الاختبار.';
+      addToast('تعذر بدء الاختبار', msg, 'error');
     } finally {
       setStartingCardId(null);
     }

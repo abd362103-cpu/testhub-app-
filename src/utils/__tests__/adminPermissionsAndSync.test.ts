@@ -274,4 +274,134 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(ctx).toContain('adminInspectIdentityConflicts');
     expect(ctx).toContain('void refreshIndividualTestingState();');
   });
+
+  it('formatSupabaseError appends real sanitized error message for 42501 / 403 / RLS / permission denied errors', () => {
+    const rlsMsg = formatSupabaseError(
+      { code: '42501', message: 'permission denied for function start_individual_test_task_atomic' },
+      'fallback'
+    );
+    expect(rlsMsg).toBe(
+      'تم رفض العملية وفق سياسات الأمان (RLS / Storage Policy): permission denied for function start_individual_test_task_atomic'
+    );
+
+    const noDetails = formatSupabaseError({ code: '42501', message: '' }, 'fallback');
+    expect(noDetails).toBe('تم رفض العملية وفق سياسات الأمان (RLS / Storage Policy).');
+  });
+
+  it('Migration 031 purges legacy group tables/functions, secures all 14 Star/Admin RPCs, removes is_group_only from cards RLS, and updates deploy-admin-supabase.yml', () => {
+    const sql = readProjectFile(
+      'supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql'
+    );
+    const workflow = readProjectFile('.github/workflows/deploy-admin-supabase.yml');
+
+    // Legacy group & exchange cleanup
+    expect(sql).toContain('DROP TRIGGER IF EXISTS trg_cards_enforce_fixed_15 ON public.cards;');
+    expect(sql).toContain('DROP TRIGGER IF EXISTS trg_cards_guard_group_lifecycle ON public.cards;');
+    expect(sql).toContain('DROP TABLE IF EXISTS');
+    expect(sql).toContain('public.group_members');
+    expect(sql).toContain('public.test_groups');
+    expect(sql).toContain('public.exchange_requests');
+
+    // Schema & SECURITY DEFINER identity helpers without DROP FUNCTION on RLS-referenced helpers
+    expect(sql).toContain('GRANT USAGE ON SCHEMA public TO anon, authenticated;');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.firebase_uid()');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.is_app_admin()');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.is_user_active_account()');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.has_staff_permission(p_permission text)');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.is_user_unfrozen_and_active(');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.ensure_user_wallet(');
+    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.firebase_uid');
+    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.is_app_admin');
+    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.is_user_active_account');
+    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.has_staff_permission');
+    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.is_user_unfrozen_and_active');
+
+    // All 14 Star & Admin RPCs hardened with SECURITY DEFINER + search_path + GRANT EXECUTE TO authenticated
+    const requiredRpcs = [
+      'start_individual_test_task_atomic(text)',
+      'get_my_individual_testing_state()',
+      'record_individual_task_step_atomic(uuid, text)',
+      'submit_individual_proof_atomic(uuid, text, text, text, text)',
+      'review_individual_proof_atomic(uuid, text, text)',
+      'settle_missed_testing_days_and_grace_atomic(text)',
+      'admin_get_star_dashboard_state()',
+      'admin_update_star_system_settings(integer, integer, integer, integer, integer, integer, integer, integer, integer, jsonb)',
+      'admin_unfreeze_user_atomic(text, text)',
+      'admin_restore_card_atomic(text, text)',
+      'admin_adjust_user_stars_atomic(text, integer, text)',
+      'publish_individual_card_atomic(text, text, text, text, text, text, text)',
+      'delete_card_with_cascade_atomic(text)',
+      'admin_delete_user_atomic(text)',
+    ];
+    for (const sig of requiredRpcs) {
+      expect(sql).toContain(`ALTER FUNCTION public.${sig} SECURITY DEFINER SET search_path = public, pg_temp;`);
+      expect(sql).toContain(`GRANT EXECUTE ON FUNCTION public.${sig} TO authenticated`);
+    }
+
+    // Hydrated links on task start
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.start_individual_test_task_atomic(p_card_id text)');
+    expect(sql).toContain("'group_url', v_card.group_url");
+    expect(sql).toContain("'web_opt_in_url', v_card.opt_in_url");
+    expect(sql).toContain("'download_url', v_card.play_store_url");
+    expect(sql).toContain("'card', v_card_json");
+
+    // Clean pure-star RLS policies (no is_group_only, no group_*, no individual_proof_attempts in storage policies)
+    const rlsSection = sql.slice(sql.indexOf('-- SECTION 4: Pure Individual Star RLS Policies'));
+    expect(rlsSection).toContain('CREATE POLICY cards_select_public_or_owner ON public.cards');
+    expect(rlsSection).not.toContain('is_group_only');
+    expect(rlsSection).not.toContain('group_');
+    expect(rlsSection).not.toContain('individual_proof_attempts');
+    expect(rlsSection).toContain('CREATE POLICY user_wallets_select_own_or_admin ON public.user_wallets');
+    expect(rlsSection).toContain('CREATE POLICY ind_tasks_select_participant_or_admin ON public.individual_test_tasks');
+    expect(rlsSection).toContain('CREATE POLICY ind_proofs_select_participant_or_admin ON public.individual_proofs');
+    expect(rlsSection).toContain('CREATE POLICY star_transactions_select_own_or_admin ON public.star_transactions');
+    expect(rlsSection).toContain('CREATE POLICY star_transfers_select_participant_or_admin ON public.star_transfers');
+    expect(rlsSection).toContain('CREATE POLICY user_violations_select_participant_or_admin ON public.user_violations');
+    expect(rlsSection).toContain('CREATE POLICY testhub_proofs_private_select ON storage.objects');
+    expect(rlsSection).toContain('CREATE POLICY testhub_proofs_private_insert ON storage.objects');
+    expect(rlsSection).toContain('CREATE POLICY testhub_proofs_private_delete ON storage.objects');
+    expect(sql).toContain("NOTIFY pgrst, 'reload schema';");
+
+    expect(workflow).toContain(
+      'supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql'
+    );
+    expect(workflow).toContain(
+      'psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql'
+    );
+  });
+
+  it('UI startTestingApp, recordTaskStep, TestCardGrid, and AppTestingWorkspaceModal prevent silent failures and keep testing links hydrated safely', () => {
+    const ctx = readProjectFile('src/context/AppContext.tsx');
+    const grid = readProjectFile('src/components/cards/TestCardGrid.tsx');
+    const modal = readProjectFile('src/components/modals/AppTestingWorkspaceModal.tsx');
+    const svc = readProjectFile('src/services/supabaseDataService.ts');
+
+    // Auth prompt + error toast + immediate myTasks hydration in startTestingApp
+    expect(ctx).toContain("addToast('تسجيل الدخول مطلوب', msg, 'info');");
+    expect(ctx).toContain('res = await supabaseData.startIndividualTestTask(cardId);');
+    expect(ctx).toContain("addToast('تعذر بدء الاختبار', msg, 'error');");
+    expect(ctx).toContain('groupUrl: res.task.groupUrl || matchingCard?.groupUrl');
+    expect(ctx).toContain('webOptInUrl: res.task.webOptInUrl || matchingCard?.webOptInUrl');
+    expect(ctx).toContain('downloadUrl: res.task.downloadUrl || matchingCard?.downloadUrl');
+
+    // recordTaskStep preserves hydrated URLs when backend returns raw individual_test_tasks row
+    expect(ctx).toContain('groupUrl: updated.groupUrl || t.groupUrl || matchingCard?.groupUrl');
+    expect(ctx).toContain('webOptInUrl: updated.webOptInUrl || t.webOptInUrl || matchingCard?.webOptInUrl');
+    expect(ctx).toContain('downloadUrl: updated.downloadUrl || t.downloadUrl || matchingCard?.downloadUrl');
+
+    // TestCardGrid handles rejected startTestingApp cleanly
+    expect(grid).toContain("addToast('تعذر بدء الاختبار', msg, 'error');");
+
+    // Workspace modal resolves card URL fallbacks and restricts href to http/https
+    expect(modal).toContain('function toSafeExternalUrl(');
+    expect(modal).toContain("parsed.protocol === 'https:' || parsed.protocol === 'http:'");
+    expect(modal).toContain('const resolvedGroupUrl = toSafeExternalUrl(selectedTask?.groupUrl || selectedTaskCard?.groupUrl);');
+    expect(modal).toContain('const resolvedWebOptInUrl = toSafeExternalUrl(');
+    expect(modal).toContain('const resolvedDownloadUrl = toSafeExternalUrl(');
+    expect(modal).not.toContain('window.open');
+
+    // Service maps both opt_in_url and play_store_url aliases
+    expect(svc).toContain('webOptInUrl: raw.web_opt_in_url || raw.opt_in_url || undefined');
+    expect(svc).toContain('downloadUrl: raw.download_url || raw.play_store_url || undefined');
+  });
 });

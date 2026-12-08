@@ -767,7 +767,10 @@ export function formatSupabaseError(error: any, fallbackMessage: string): string
     lower.includes('permission denied') ||
     lower.includes('accessdenied')
   ) {
-    return 'تم رفض العملية وفق سياسات الأمان (RLS / Storage Policy).';
+    return (
+      'تم رفض العملية وفق سياسات الأمان (RLS / Storage Policy)' +
+      (rawMessage ? `: ${rawMessage}` : '.')
+    );
   }
   if (isIdentityConflictError(error)) {
     return error instanceof IdentityConflictError

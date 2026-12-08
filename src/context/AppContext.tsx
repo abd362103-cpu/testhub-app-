@@ -1726,10 +1726,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const startTestingApp = async (cardId: string): Promise<StartIndividualTestResult> => {
     if (!currentUser || !currentUser.isEmailVerified) {
+      const msg = !currentUser
+        ? 'يرجى تسجيل الدخول بحسابك أولاً لبدء اختبار التطبيق.'
+        : 'يرجى تفعيل بريدك الإلكتروني أولاً قبل بدء اختبار التطبيق.';
+      setAuthFeedback({ type: 'info', message: msg });
+      if (currentUser && !currentUser.isEmailVerified) {
+        setAuthStep('verify');
+      }
       setIsAuthModalOpen(true);
+      addToast('تسجيل الدخول مطلوب', msg, 'info');
       return {
         started: false,
-        message: 'يرجى تسجيل الدخول بحساب مفعّل أولاً لبدء اختبار التطبيق.',
+        message: msg,
       };
     }
     if (currentUser.isBanned || currentUser.isRestricted) {
@@ -1748,7 +1756,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { started: false, message: msg };
     }
 
-    const res = await supabaseData.startIndividualTestTask(cardId);
+    let res: StartIndividualTestResult;
+    try {
+      res = await supabaseData.startIndividualTestTask(cardId);
+    } catch (err: unknown) {
+      const msg = formatSupabaseError(
+        err,
+        'تعذر بدء مهمة الاختبار على هذا التطبيق. يرجى المحاولة مجدداً.'
+      );
+      addToast('تعذر بدء الاختبار', msg, 'error');
+      return { started: false, message: msg };
+    }
 
     if (!res.started && res.insufficientBalance) {
       void supabaseData
@@ -1764,26 +1782,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return res;
     }
 
-    if (res.started && res.task) {
-      setSelectedTaskIdForWorkspace(res.task.id);
-      setActiveWorkspaceTab('tester');
-      setIsTestingWorkspaceOpen(true);
-      await refreshIndividualTestingState();
-      void supabaseData
-        .fetchAllCards({ preferAdminRpc: preferAdminCardsRpc })
-        .then(setCards)
-        .catch(() => {});
-      if (soundEnabled) playNotificationChime('success');
-      addToast(
-        res.alreadyExists ? 'متابعة مهمة الاختبار' : 'بدأت مهمة الاختبار بنجاح ⭐',
-        res.alreadyExists
-          ? `تم فتح مهمة اختبار (${res.task.appName || 'التطبيق'}) لمتابعة الخطوات والإثباتات.`
-          : `تم حجز ${res.task.reservedStarsTotal} نجمة من رصيد صاحب التطبيق لحماية مكافأتك خلال ${res.task.targetDays} يوماً.`,
-        'success'
-      );
+    if (!res.started || !res.task) {
+      const msg = res.message || 'تعذر بدء مهمة الاختبار في الوقت الحالي.';
+      addToast('تعذر بدء الاختبار', msg, 'warning');
+      return { ...res, message: msg };
     }
 
-    return res;
+    const matchingCard = cards.find((c) => c.id === cardId);
+    const hydratedTask: IndividualTestTask = {
+      ...res.task,
+      appName: res.task.appName || matchingCard?.appName,
+      appIconUrl: res.task.appIconUrl || matchingCard?.appIcon,
+      groupUrl: res.task.groupUrl || matchingCard?.groupUrl,
+      webOptInUrl: res.task.webOptInUrl || matchingCard?.webOptInUrl,
+      downloadUrl: res.task.downloadUrl || matchingCard?.downloadUrl,
+      packageName: res.task.packageName || matchingCard?.packageName,
+      ownerName: res.task.ownerName || matchingCard?.ownerName,
+      ownerAvatar: res.task.ownerAvatar || matchingCard?.ownerAvatar,
+      cardStatus: res.task.cardStatus || matchingCard?.status,
+    };
+
+    setMyTasks((prev) => [hydratedTask, ...prev.filter((t) => t.id !== hydratedTask.id)]);
+    setSelectedTaskIdForWorkspace(hydratedTask.id);
+    setActiveWorkspaceTab('tester');
+    setIsTestingWorkspaceOpen(true);
+
+    try {
+      await refreshIndividualTestingState();
+    } catch (refreshErr) {
+      console.warn('[TestHub Star Sync] refresh after startTestingApp warning:', refreshErr);
+    }
+
+    void supabaseData
+      .fetchAllCards({ preferAdminRpc: preferAdminCardsRpc })
+      .then(setCards)
+      .catch(() => {});
+    if (soundEnabled) playNotificationChime('success');
+    addToast(
+      res.alreadyExists ? 'متابعة مهمة الاختبار' : 'بدأت مهمة الاختبار بنجاح ⭐',
+      res.alreadyExists
+        ? `تم فتح مهمة اختبار (${hydratedTask.appName || 'التطبيق'}) لمتابعة الخطوات والإثباتات.`
+        : `تم حجز ${hydratedTask.reservedStarsTotal} نجمة من رصيد صاحب التطبيق لحماية مكافأتك خلال ${hydratedTask.targetDays} يوماً.`,
+      'success'
+    );
+
+    return {
+      ...res,
+      task: hydratedTask,
+    };
   };
 
   const recordTaskStep = async (
@@ -1791,7 +1837,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     step: 'google_group' | 'web_opt_in' | 'play_store_click'
   ): Promise<IndividualTestTask> => {
     const updated = await supabaseData.recordIndividualTaskStep(taskId, step);
-    setMyTasks((prev) => prev.map((t) => (t.id === updated.id ? { ...t, ...updated } : t)));
+    const matchingCard = cards.find((c) => c.id === updated.cardId);
+    setMyTasks((prev) =>
+      prev.map((t) =>
+        t.id === updated.id
+          ? {
+              ...t,
+              ...updated,
+              appName: updated.appName || t.appName || matchingCard?.appName,
+              appIconUrl: updated.appIconUrl || t.appIconUrl || matchingCard?.appIcon,
+              groupUrl: updated.groupUrl || t.groupUrl || matchingCard?.groupUrl,
+              webOptInUrl: updated.webOptInUrl || t.webOptInUrl || matchingCard?.webOptInUrl,
+              downloadUrl: updated.downloadUrl || t.downloadUrl || matchingCard?.downloadUrl,
+              packageName: updated.packageName || t.packageName || matchingCard?.packageName,
+              ownerName: updated.ownerName || t.ownerName || matchingCard?.ownerName,
+              ownerAvatar: updated.ownerAvatar || t.ownerAvatar || matchingCard?.ownerAvatar,
+              cardStatus: updated.cardStatus || t.cardStatus || matchingCard?.status,
+            }
+          : t
+      )
+    );
     const stepLabels: Record<typeof step, string> = {
       google_group: 'تم تأكيد الانضمام إلى Google Group بنجاح.',
       web_opt_in: 'تم تأكيد التسجيل كمختبر على الويب بنجاح.',

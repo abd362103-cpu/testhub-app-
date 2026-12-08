@@ -25,6 +25,20 @@ import {
 } from '../../services/imageService';
 import { IndividualProof, IndividualTestTask } from '../../types';
 
+function toSafeExternalUrl(raw?: string | null): string | undefined {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export const PrivateProofScreenshotPreview: React.FC<{
   storagePath: string;
   alt: string;
@@ -151,6 +165,7 @@ export const AppTestingWorkspaceModal: React.FC = () => {
     incomingProofs,
     serverUtcDate,
     starSettings,
+    cards,
     recordTaskStep,
     submitIndividualProof,
     reviewIndividualProof,
@@ -177,6 +192,22 @@ export const AppTestingWorkspaceModal: React.FC = () => {
     }
     return myTasks[0];
   }, [myTasks, selectedTaskIdForWorkspace]);
+
+  const selectedTaskCard = useMemo(() => {
+    if (!selectedTask) return null;
+    return cards.find((c) => c.id === selectedTask.cardId) || null;
+  }, [cards, selectedTask]);
+
+  const resolvedGroupUrl = toSafeExternalUrl(selectedTask?.groupUrl || selectedTaskCard?.groupUrl);
+  const resolvedWebOptInUrl = toSafeExternalUrl(
+    selectedTask?.webOptInUrl || selectedTaskCard?.webOptInUrl
+  );
+  const resolvedDownloadUrl = toSafeExternalUrl(
+    selectedTask?.downloadUrl || selectedTaskCard?.downloadUrl
+  );
+  const resolvedAppName = selectedTask?.appName || selectedTaskCard?.appName || 'تطبيق';
+  const resolvedAppIconUrl = selectedTask?.appIconUrl || selectedTaskCard?.appIcon || '';
+  const resolvedOwnerName = selectedTask?.ownerName || selectedTaskCard?.ownerName || 'مطور';
 
   const selectedTaskProofs = useMemo(() => {
     if (!selectedTask) return [];
@@ -210,12 +241,8 @@ export const AppTestingWorkspaceModal: React.FC = () => {
 
   const handleStep = async (
     taskId: string,
-    step: 'google_group' | 'web_opt_in' | 'play_store_click',
-    urlToOpen?: string
+    step: 'google_group' | 'web_opt_in' | 'play_store_click'
   ) => {
-    if (urlToOpen) {
-      window.open(urlToOpen, '_blank', 'noopener,noreferrer');
-    }
     setStepBusy(`${taskId}:${step}`);
     try {
       await recordTaskStep(taskId, step);
@@ -395,6 +422,9 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                 <div className="flex gap-2 overflow-x-auto pb-1">
                   {myTasks.map((task) => {
                     const isSelected = selectedTask?.id === task.id;
+                    const taskCard = cards.find((c) => c.id === task.cardId);
+                    const taskAppName = task.appName || taskCard?.appName || 'تطبيق';
+                    const taskAppIcon = task.appIconUrl || taskCard?.appIcon || '';
                     return (
                       <button
                         key={task.id}
@@ -407,8 +437,8 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                         }`}
                       >
                         <AppImage
-                          src={task.appIconUrl || ''}
-                          alt={task.appName || 'تطبيق'}
+                          src={taskAppIcon}
+                          alt={taskAppName}
                           fallbackType="app"
                           enableLightbox={false}
                           containerClassName="w-8 h-8 rounded-xl shrink-0 bg-slate-950 p-0.5"
@@ -416,7 +446,7 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                         />
                         <div className="min-w-0">
                           <p className="text-xs font-black truncate max-w-[130px]">
-                            {task.appName || 'تطبيق'}
+                            {taskAppName}
                           </p>
                           <p className="text-[10px] text-slate-400 tabular-nums">
                             {task.daysCompleted}/{task.targetDays} يوم • {task.totalRewardPaid}⭐
@@ -433,8 +463,8 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                     <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
                       <div className="flex items-center gap-3 min-w-0">
                         <AppImage
-                          src={selectedTask.appIconUrl || ''}
-                          alt={selectedTask.appName || 'تطبيق'}
+                          src={resolvedAppIconUrl}
+                          alt={resolvedAppName}
                           fallbackType="app"
                           enableLightbox={false}
                           containerClassName="w-12 h-12 rounded-2xl shrink-0 bg-slate-900 border border-slate-700 p-1"
@@ -442,10 +472,10 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                         />
                         <div className="min-w-0">
                           <h4 className="text-sm font-black text-white truncate">
-                            {selectedTask.appName || 'تطبيق'}
+                            {resolvedAppName}
                           </h4>
                           <p className="text-[11px] text-slate-400">
-                            المطور: {selectedTask.ownerName || 'مطور'} • محجوز لك:{' '}
+                            المطور: {resolvedOwnerName} • محجوز لك:{' '}
                             <span className="text-amber-300 font-bold tabular-nums">
                               {selectedTask.reservedStarsRemaining} ⭐ متبقية
                             </span>{' '}
@@ -502,9 +532,9 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                             )}
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
-                            {selectedTask.groupUrl && (
+                            {resolvedGroupUrl && (
                               <a
-                                href={selectedTask.groupUrl}
+                                href={resolvedGroupUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 font-bold inline-flex items-center gap-1 text-[11px]"
@@ -549,9 +579,9 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                             )}
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
-                            {selectedTask.googleGroupJoined && selectedTask.webOptInUrl && (
+                            {selectedTask.googleGroupJoined && resolvedWebOptInUrl && (
                               <a
-                                href={selectedTask.webOptInUrl}
+                                href={resolvedWebOptInUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 font-bold inline-flex items-center gap-1 text-[11px]"
@@ -596,25 +626,44 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                             )}
                           </div>
                           {selectedTask.webOptInCompleted && (
-                            <button
-                              type="button"
-                              disabled={stepBusy === `${selectedTask.id}:play_store_click`}
-                              onClick={() =>
-                                void handleStep(
-                                  selectedTask.id,
-                                  'play_store_click',
-                                  selectedTask.downloadUrl
-                                )
-                              }
-                              className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50"
-                            >
-                              <ExternalLink className="w-3 h-3" />
-                              <span>
-                                {selectedTask.downloadLinkClicked
-                                  ? 'فتح صفحة المتجر مجدداً'
-                                  : 'فتح Google Play وتأكيد الخطوة'}
-                              </span>
-                            </button>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {resolvedDownloadUrl ? (
+                                <a
+                                  href={resolvedDownloadUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={() => {
+                                    if (stepBusy !== `${selectedTask.id}:play_store_click`) {
+                                      void handleStep(selectedTask.id, 'play_store_click');
+                                    }
+                                  }}
+                                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] inline-flex items-center gap-1.5"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>
+                                    {stepBusy === `${selectedTask.id}:play_store_click`
+                                      ? 'جارٍ الحفظ...'
+                                      : selectedTask.downloadLinkClicked
+                                        ? 'فتح صفحة المتجر مجدداً'
+                                        : 'فتح Google Play وتأكيد الخطوة'}
+                                  </span>
+                                </a>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={stepBusy === `${selectedTask.id}:play_store_click`}
+                                  onClick={() => void handleStep(selectedTask.id, 'play_store_click')}
+                                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>
+                                    {stepBusy === `${selectedTask.id}:play_store_click`
+                                      ? 'جارٍ الحفظ...'
+                                      : 'تأكيد خطوة التنزيل'}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
 

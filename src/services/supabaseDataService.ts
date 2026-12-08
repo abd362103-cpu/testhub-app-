@@ -918,9 +918,9 @@ export function mapTaskRow(raw: any): IndividualTestTask {
     appIconUrl: raw.app_icon_url
       ? normalizeAppIconStorageValue(raw.app_icon_url) || raw.app_icon_url
       : undefined,
-    groupUrl: raw.group_url ?? undefined,
-    webOptInUrl: raw.web_opt_in_url ?? undefined,
-    downloadUrl: raw.download_url ?? undefined,
+    groupUrl: raw.group_url || undefined,
+    webOptInUrl: raw.web_opt_in_url || raw.opt_in_url || undefined,
+    downloadUrl: raw.download_url || raw.play_store_url || undefined,
     packageName: raw.package_name ?? undefined,
     ownerName: raw.owner_name ?? undefined,
     ownerAvatar: raw.owner_avatar ?? undefined,
