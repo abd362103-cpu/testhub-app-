@@ -263,6 +263,12 @@ export function clearResolvedSessionIdentity(): void {
   resolvedSessionIdentity = null;
 }
 
+export function hasResolvedSessionIdentityFor(fbUid?: string | null): boolean {
+  const activeFbUid = (fbUid ?? auth?.currentUser?.uid ?? '').trim();
+  if (!activeFbUid) return false;
+  return Boolean(resolvedSessionIdentity && resolvedSessionIdentity.fbUid === activeFbUid);
+}
+
 export function getEffectiveSessionUserId(fallbackFbUid?: string | null): string | null {
   const activeFbUid = (fallbackFbUid ?? auth?.currentUser?.uid ?? '').trim();
   if (!activeFbUid) return null;

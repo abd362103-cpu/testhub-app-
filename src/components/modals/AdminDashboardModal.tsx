@@ -114,7 +114,7 @@ const AdminCardRow: React.FC<AdminCardRowProps> = memo(
               </span>
             </div>
             <p className="text-[11px] text-slate-400 truncate mt-0.5">
-              المطور: {card.ownerName} • {card.joinedTestersCount}/{card.requiredTestersCount} مختبر
+              المطور: {card.ownerName} • {card.joinedTestersCount} مختبر ({card.completedTestersCount} مكتمل)
             </p>
           </div>
         </div>

@@ -20,8 +20,10 @@ import {
 } from 'lucide-react';
 import { AppImage } from '../common/AppImage';
 import {
+  deleteImageFromStorage,
   resolveStorageImageUrlDetailed,
   uploadStrictIndividualProofImage,
+  type StrictIndividualProofUploadResult,
 } from '../../services/imageService';
 import { IndividualProof, IndividualTestTask } from '../../types';
 
@@ -268,8 +270,9 @@ export const AppTestingWorkspaceModal: React.FC = () => {
 
     setIsUploadingProof(true);
     setUploadPercent(10);
+    let uploaded: StrictIndividualProofUploadResult | null = null;
     try {
-      const uploaded = await uploadStrictIndividualProofImage({
+      uploaded = await uploadStrictIndividualProofImage({
         file,
         taskId: task.id,
         onProgress: (p) => setUploadPercent(p),
@@ -283,6 +286,9 @@ export const AppTestingWorkspaceModal: React.FC = () => {
       });
       setProofNote('');
     } catch (err) {
+      if (uploaded?.storagePath) {
+        await deleteImageFromStorage(uploaded.storagePath, 'proofs').catch(() => {});
+      }
       addToast(
         'فشل رفع الإثبات',
         err instanceof Error ? err.message : 'تعذر رفع لقطة الشاشة أو إرسال الإثبات.',

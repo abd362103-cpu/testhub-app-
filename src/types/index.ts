@@ -153,7 +153,7 @@ export interface TestCard {
   rewardStarsSnapshot: number;
   downloadRewardSnapshot: number;
   dailyRewardSnapshot: number;
-  requiredTestersCount: number;
+  requiredTestersCount?: number;
   joinedTestersCount: number;
   activeTestersCount: number;
   completedTestersCount: number;

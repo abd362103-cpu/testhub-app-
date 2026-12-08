@@ -55,10 +55,14 @@ import {
   isIdentityConflictError,
   syncSupabaseRealtimeAuth,
   getEffectiveSessionUserId,
+  hasResolvedSessionIdentityFor,
+  clearResolvedSessionIdentity,
   getValidatedFirebaseIdToken,
   supabaseUrl,
   supabaseAnonKey,
 } from '../services/supabase';
+import { clearSignedUrlCache } from '../services/imageService';
+import { clearAppImageCaches } from '../components/common/AppImage';
 
 const DEFAULT_AVATAR =
   'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80';
@@ -577,8 +581,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (synced.isBanned) {
         clearUserPreviewCache(fbUser.uid);
         pendingAuthSyncUserRef.current = null;
+        syncedFbUidRef.current = null;
+        syncedUserUidRef.current = null;
+        clearResolvedSessionIdentity();
         supabaseData.resetClientSessionState();
         resetIndividualStarState();
+        clearSignedUrlCache();
+        clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
         await firebaseAuthService.logout();
         if (cancelled || gen !== authGenRef.current) return;
@@ -639,8 +648,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           pendingAuthSyncUserRef.current = null;
           syncedFbUidRef.current = null;
           syncedUserUidRef.current = null;
+          clearResolvedSessionIdentity();
           supabaseData.resetClientSessionState();
           resetIndividualStarState();
+          clearSignedUrlCache();
+          clearAppImageCaches();
           await syncSupabaseRealtimeAuth({ clear: true });
           if (cancelled || gen !== authGenRef.current) return;
           setCurrentUser(null);
@@ -715,13 +727,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         syncedUserUidRef.current = null;
 
         if (!hadPriorUserSession) {
+          clearResolvedSessionIdentity();
           setIsAuthReady(true);
           return;
         }
 
         const gen = ++authGenRef.current;
+        clearResolvedSessionIdentity();
         supabaseData.resetClientSessionState();
         resetIndividualStarState();
+        clearSignedUrlCache();
+        clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
         if (!cancelled && gen === authGenRef.current && listenerSeq === authListenerSeqRef.current) {
           setCurrentUser(null);
@@ -732,12 +748,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const gen = ++authGenRef.current;
+      const prevSyncedFbUid = syncedFbUidRef.current;
+      const prevUserId = currentUserRef.current?.id || null;
       const isDifferentFirebaseUser = Boolean(
-        syncedFbUidRef.current && syncedFbUidRef.current !== fbUser.uid
+        (prevSyncedFbUid && prevSyncedFbUid !== fbUser.uid) ||
+          (prevUserId && !hasResolvedSessionIdentityFor(fbUser.uid) && prevUserId !== fbUser.uid)
       );
       syncedFbUidRef.current = null;
       syncedUserUidRef.current = null;
-      if (isDifferentFirebaseUser || (!syncedFbUidRef.current && currentUserRef.current && currentUserRef.current.id !== fbUser.uid && getEffectiveSessionUserId(fbUser.uid) !== currentUserRef.current.id)) {
+      if (isDifferentFirebaseUser) {
+        clearUserPreviewCache(prevUserId || prevSyncedFbUid);
+        clearResolvedSessionIdentity();
+        supabaseData.resetClientSessionState();
+        resetIndividualStarState();
+        clearSignedUrlCache();
+        clearAppImageCaches();
+        setNotifications([]);
+        setIsAdminDashboardOpen(false);
+        void syncSupabaseRealtimeAuth({ clear: true });
+        setCurrentUser(null);
+      } else if (
+        currentUserRef.current &&
+        currentUserRef.current.id !== fbUser.uid &&
+        getEffectiveSessionUserId(fbUser.uid) !== currentUserRef.current.id
+      ) {
         setCurrentUser(null);
       }
 
@@ -754,8 +788,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!fbUser.emailVerified) {
           clearUserPreviewCache(fbUser.uid);
           pendingAuthSyncUserRef.current = null;
+          clearResolvedSessionIdentity();
           supabaseData.resetClientSessionState();
           resetIndividualStarState();
+          clearSignedUrlCache();
+          clearAppImageCaches();
           await syncSupabaseRealtimeAuth({ clear: true });
           if (
             !cancelled &&
@@ -1055,8 +1092,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (freshUser.isBanned) {
           clearUserPreviewCache(currentUserId);
           void (async () => {
+            syncedFbUidRef.current = null;
+            syncedUserUidRef.current = null;
+            clearResolvedSessionIdentity();
             supabaseData.resetClientSessionState();
             resetIndividualStarState();
+            clearSignedUrlCache();
+            clearAppImageCaches();
             await syncSupabaseRealtimeAuth({ clear: true });
             await firebaseAuthService.logout();
             if (cancelled) return;
@@ -1342,8 +1384,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isIdentityConflictError(err)) {
         syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
+        clearResolvedSessionIdentity();
         supabaseData.resetClientSessionState();
         resetIndividualStarState();
+        clearSignedUrlCache();
+        clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
         setCurrentUser(null);
         setAuthFeedback({ type: 'error', message: msg });
@@ -1428,8 +1473,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isIdentityConflictError(err)) {
         syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
+        clearResolvedSessionIdentity();
         supabaseData.resetClientSessionState();
         resetIndividualStarState();
+        clearSignedUrlCache();
+        clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
         setCurrentUser(null);
         setAuthFeedback({ type: 'error', message: msg });
@@ -1572,8 +1620,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isIdentityConflictError(err)) {
         syncedFbUidRef.current = null;
         syncedUserUidRef.current = null;
+        clearResolvedSessionIdentity();
         supabaseData.resetClientSessionState();
         resetIndividualStarState();
+        clearSignedUrlCache();
+        clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
         setCurrentUser(null);
         setAuthFeedback({ type: 'error', message: msg });
@@ -1601,8 +1652,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       console.warn('Logout warning:', err);
     } finally {
+      clearResolvedSessionIdentity();
       supabaseData.resetClientSessionState();
       resetIndividualStarState();
+      clearSignedUrlCache();
+      clearAppImageCaches();
       pendingCredentialsRef.current = null;
       setPendingRegisterEmail('');
       setAuthFeedback(null);
@@ -1740,6 +1794,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         message: msg,
       };
     }
+    const activeFbUid = auth?.currentUser?.uid || null;
+    if (
+      !activeFbUid ||
+      syncedFbUidRef.current !== activeFbUid ||
+      syncedUserUidRef.current !== currentUser.id
+    ) {
+      const msg =
+        'لم تكتمل مزامنة هوية حسابك مع قاعدة البيانات بعد. يرجى الانتظار لحظة أو إعادة تسجيل الدخول.';
+      addToast('جاري التحقق من الهوية', msg, 'warning');
+      return { started: false, message: msg };
+    }
     if (currentUser.isBanned || currentUser.isRestricted) {
       const msg = currentUser.isBanned
         ? 'تم حظر حسابك ولا يمكنك المشاركة في الاختبارات.'
@@ -1876,6 +1941,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!currentUser || !currentUser.isEmailVerified) {
       setIsAuthModalOpen(true);
       throw new Error('يرجى تسجيل الدخول بحساب مفعّل أولاً.');
+    }
+    const activeFbUid = auth?.currentUser?.uid || null;
+    if (
+      !activeFbUid ||
+      syncedFbUidRef.current !== activeFbUid ||
+      syncedUserUidRef.current !== currentUser.id
+    ) {
+      throw new Error('لم تكتمل مزامنة هوية الحساب مع قاعدة البيانات بعد. يرجى إعادة المحاولة.');
     }
     const submitted = await supabaseData.submitIndividualProof(params);
     await refreshIndividualTestingState();

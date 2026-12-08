@@ -385,7 +385,10 @@ export function mapCardRow(row: any): TestCard {
     rewardStarsSnapshot: Number.isFinite(rewardSnap) ? rewardSnap : 17,
     downloadRewardSnapshot: Number.isFinite(dlSnap) ? dlSnap : 3,
     dailyRewardSnapshot: Number.isFinite(dailySnap) ? dailySnap : 1,
-    requiredTestersCount: Number(row.required_testers_count ?? 14) || 14,
+    requiredTestersCount:
+      row.required_testers_count !== undefined && row.required_testers_count !== null
+        ? Number(row.required_testers_count)
+        : undefined,
     joinedTestersCount: Number(row.joined_testers_count ?? 0) || 0,
     activeTestersCount: Number(row.active_testers_count ?? 0) || 0,
     completedTestersCount: Number(row.completed_testers_count ?? 0) || 0,
