@@ -138,7 +138,7 @@ AS $$
     );
 $$;
 
-CREATE OR REPLACE FUNCTION public.has_staff_permission(p_perm text)
+CREATE OR REPLACE FUNCTION public.has_staff_permission(p_permission text)
 RETURNS boolean
 LANGUAGE sql
 STABLE
@@ -152,7 +152,7 @@ AS $$
       AND COALESCE(u.is_banned, false) = false
       AND COALESCE(u.is_restricted, false) = false
       AND COALESCE(u.staff_role, 'user') IN ('supervisor', 'moderator')
-      AND COALESCE((u.staff_permissions ->> p_perm)::boolean, false) = true
+      AND COALESCE((u.staff_permissions ->> p_permission)::boolean, false) = true
   );
 $$;
 
@@ -779,6 +779,7 @@ $$;
 -- ============================================================================
 
 -- 5.1 Get Star System Settings
+DROP FUNCTION IF EXISTS public.get_star_system_settings();
 CREATE OR REPLACE FUNCTION public.get_star_system_settings()
 RETURNS public.star_system_settings
 LANGUAGE plpgsql
@@ -795,6 +796,7 @@ END;
 $$;
 
 -- 5.2 Admin Update Star System Settings
+DROP FUNCTION IF EXISTS public.admin_update_star_system_settings(integer, integer, integer, integer, integer, integer, integer, integer, integer, jsonb);
 CREATE OR REPLACE FUNCTION public.admin_update_star_system_settings(
   p_publish_reward_stars integer,
   p_download_proof_reward_stars integer,
@@ -850,6 +852,7 @@ END;
 $$;
 
 -- 5.3 Hardened Publish Individual Card Atomic (from migration 026: any safe https://groups.google.com URL + 021 identity guards)
+DROP FUNCTION IF EXISTS public.publish_individual_card_atomic(text, text, text, text, text, text, text);
 CREATE OR REPLACE FUNCTION public.publish_individual_card_atomic(
   p_card_id text,
   p_app_icon_url text,
@@ -1100,6 +1103,7 @@ END;
 $$;
 
 -- 5.4 Start Individual Test Task
+DROP FUNCTION IF EXISTS public.start_individual_test_task_atomic(text);
 CREATE OR REPLACE FUNCTION public.start_individual_test_task_atomic(p_card_id text)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -1262,6 +1266,7 @@ END;
 $$;
 
 -- 5.5 Record Sequential Step
+DROP FUNCTION IF EXISTS public.record_individual_task_step_atomic(uuid, text);
 CREATE OR REPLACE FUNCTION public.record_individual_task_step_atomic(
   p_task_id uuid,
   p_step text
@@ -1333,6 +1338,7 @@ END;
 $$;
 
 -- 5.6 Submit Individual Proof (Download / Daily)
+DROP FUNCTION IF EXISTS public.submit_individual_proof_atomic(uuid, text, text, text, text);
 CREATE OR REPLACE FUNCTION public.submit_individual_proof_atomic(
   p_task_id uuid,
   p_proof_kind text,
@@ -1540,6 +1546,7 @@ END;
 $$;
 
 -- 5.7 Review Individual Proof
+DROP FUNCTION IF EXISTS public.review_individual_proof_atomic(uuid, text, text);
 CREATE OR REPLACE FUNCTION public.review_individual_proof_atomic(
   p_proof_id uuid,
   p_decision text,
@@ -1851,6 +1858,7 @@ END;
 $$;
 
 -- 5.8 Missed Days, Grace Deletion & Auto Freeze
+DROP FUNCTION IF EXISTS public.settle_missed_testing_days_and_grace_atomic(text);
 CREATE OR REPLACE FUNCTION public.settle_missed_testing_days_and_grace_atomic(p_target_user_id text DEFAULT NULL)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -2165,6 +2173,7 @@ END;
 $$;
 
 -- 5.9 Get Current User Individual Testing State
+DROP FUNCTION IF EXISTS public.get_my_individual_testing_state();
 CREATE OR REPLACE FUNCTION public.get_my_individual_testing_state()
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -2293,6 +2302,7 @@ END;
 $$;
 
 -- 5.10 Admin Get Star Dashboard State
+DROP FUNCTION IF EXISTS public.admin_get_star_dashboard_state();
 CREATE OR REPLACE FUNCTION public.admin_get_star_dashboard_state()
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -2404,6 +2414,7 @@ END;
 $$;
 
 -- 5.11 Admin Unfreeze User Atomic
+DROP FUNCTION IF EXISTS public.admin_unfreeze_user_atomic(text, text);
 CREATE OR REPLACE FUNCTION public.admin_unfreeze_user_atomic(
   p_target_user_id text,
   p_note text DEFAULT NULL
@@ -2459,6 +2470,7 @@ END;
 $$;
 
 -- 5.12 Admin Restore Card Atomic
+DROP FUNCTION IF EXISTS public.admin_restore_card_atomic(text, text);
 CREATE OR REPLACE FUNCTION public.admin_restore_card_atomic(
   p_card_id text,
   p_note text DEFAULT NULL
@@ -2526,6 +2538,7 @@ END;
 $$;
 
 -- 5.13 Admin Adjust User Stars Atomic
+DROP FUNCTION IF EXISTS public.admin_adjust_user_stars_atomic(text, integer, text);
 CREATE OR REPLACE FUNCTION public.admin_adjust_user_stars_atomic(
   p_target_user_id text,
   p_delta integer,
@@ -2594,6 +2607,7 @@ END;
 $$;
 
 -- 5.14 Admin & Manage-Cards Staff Card Listing
+DROP FUNCTION IF EXISTS public.admin_get_all_cards();
 CREATE OR REPLACE FUNCTION public.admin_get_all_cards()
 RETURNS SETOF public.cards
 LANGUAGE plpgsql
@@ -2622,6 +2636,7 @@ END;
 $$;
 
 -- 5.15 User Verification Badges, Custom Badges & Staff Permissions Governance
+DROP FUNCTION IF EXISTS public.admin_update_user_governance(text, boolean, text[], text, jsonb);
 CREATE OR REPLACE FUNCTION public.admin_update_user_governance(
   p_target_user_id text,
   p_is_verified_badge boolean DEFAULT NULL,

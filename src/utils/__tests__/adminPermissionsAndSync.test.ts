@@ -103,9 +103,19 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
       'admin_update_user_governance',
     ];
     for (const rpc of expectedRpcs) {
+      expect(sql).toContain(`DROP FUNCTION IF EXISTS public.${rpc}(`);
       expect(sql).toContain(`CREATE OR REPLACE FUNCTION public.${rpc}(`);
       expect(sql).toContain(`GRANT EXECUTE ON FUNCTION public.${rpc}(`);
     }
+
+    // Preserves p_permission param name on RLS-referenced has_staff_permission without DROP FUNCTION
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.has_staff_permission(p_permission text)');
+    expect(sql).toContain('u.staff_permissions ->> p_permission');
+    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.has_staff_permission');
+    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.is_app_admin');
+    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.is_user_active_account');
+    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.is_user_unfrozen_and_active');
+    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.firebase_uid');
 
     // Preserves 026 URL regex & 027 firebase_uid bridge
     expect(sql).toContain('^https://groups\\.google\\.com([/?#].*)?$');
