@@ -484,6 +484,14 @@ CREATE TABLE IF NOT EXISTS public.admin_audit_logs (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.admin_audit_logs
+  ADD COLUMN IF NOT EXISTS actor_id text NOT NULL DEFAULT 'system',
+  ADD COLUMN IF NOT EXISTS action_type text NOT NULL DEFAULT 'unknown',
+  ADD COLUMN IF NOT EXISTS target_user_id text,
+  ADD COLUMN IF NOT EXISTS target_card_id text,
+  ADD COLUMN IF NOT EXISTS details jsonb NOT NULL DEFAULT '{}'::jsonb,
+  ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created
   ON public.admin_audit_logs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_target_user

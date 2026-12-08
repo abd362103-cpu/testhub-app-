@@ -84,6 +84,11 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     for (const tbl of expectedTables) {
       expect(sql).toContain(`CREATE TABLE IF NOT EXISTS public.${tbl}`);
     }
+    expect(sql).toContain('ALTER TABLE public.admin_audit_logs');
+    expect(sql).toContain('ADD COLUMN IF NOT EXISTS target_user_id text');
+    expect(sql.indexOf('ALTER TABLE public.admin_audit_logs')).toBeLessThan(
+      sql.indexOf('idx_admin_audit_logs_target_user')
+    );
 
     const expectedRpcs = [
       'get_star_system_settings',
