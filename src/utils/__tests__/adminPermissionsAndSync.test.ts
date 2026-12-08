@@ -117,6 +117,22 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.is_user_unfrozen_and_active');
     expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.firebase_uid');
 
+    // Dynamic DO $$ block safely drops non-RLS functions before recreation while sparing RLS helpers
+    expect(sql).toContain("SELECT p.oid::regprocedure::text");
+    expect(sql).toContain("EXECUTE format('DROP FUNCTION IF EXISTS %s', v_sig);");
+    const doDropStart = sql.indexOf("v_rpcs text[] := ARRAY[");
+    const doDropEnd = sql.indexOf("END $$;", doDropStart);
+    expect(doDropStart).toBeGreaterThan(-1);
+    const doDropBlock = sql.slice(doDropStart, doDropEnd);
+    expect(doDropBlock).toContain("'ensure_user_wallet'");
+    expect(doDropBlock).toContain("'refresh_owner_cards_balance_status'");
+    expect(doDropBlock).toContain("'evaluate_user_commitment_badges'");
+    expect(doDropBlock).not.toContain("'firebase_uid'");
+    expect(doDropBlock).not.toContain("'is_app_admin'");
+    expect(doDropBlock).not.toContain("'is_user_active_account'");
+    expect(doDropBlock).not.toContain("'has_staff_permission'");
+    expect(doDropBlock).not.toContain("'is_user_unfrozen_and_active'");
+
     // Preserves 026 URL regex & 027 firebase_uid bridge
     expect(sql).toContain('^https://groups\\.google\\.com([/?#].*)?$');
     expect(sql).toContain('IDENTITY_EMAIL_CONFLICT');

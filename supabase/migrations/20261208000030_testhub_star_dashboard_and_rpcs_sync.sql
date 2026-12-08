@@ -609,6 +609,44 @@ GRANT SELECT ON TABLE public.user_violations TO authenticated;
 REVOKE ALL ON TABLE public.admin_audit_logs FROM PUBLIC;
 GRANT SELECT ON TABLE public.admin_audit_logs TO authenticated;
 
+-- Safely drop non-RLS star system & admin RPCs (any prior signature/overload)
+-- without touching RLS-referenced helpers (firebase_uid, is_app_admin,
+-- is_user_active_account, has_staff_permission, is_user_unfrozen_and_active).
+DO $$
+DECLARE
+  v_sig text;
+  v_rpcs text[] := ARRAY[
+    'ensure_user_wallet',
+    'refresh_owner_cards_balance_status',
+    'evaluate_user_commitment_badges',
+    'get_star_system_settings',
+    'admin_update_star_system_settings',
+    'publish_individual_card_atomic',
+    'start_individual_test_task_atomic',
+    'record_individual_task_step_atomic',
+    'submit_individual_proof_atomic',
+    'review_individual_proof_atomic',
+    'settle_missed_testing_days_and_grace_atomic',
+    'get_my_individual_testing_state',
+    'admin_get_star_dashboard_state',
+    'admin_unfreeze_user_atomic',
+    'admin_restore_card_atomic',
+    'admin_adjust_user_stars_atomic',
+    'admin_get_all_cards',
+    'admin_update_user_governance'
+  ];
+BEGIN
+  FOR v_sig IN
+    SELECT p.oid::regprocedure::text
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND p.proname = ANY(v_rpcs)
+  LOOP
+    EXECUTE format('DROP FUNCTION IF EXISTS %s', v_sig);
+  END LOOP;
+END $$;
+
 -- ============================================================================
 -- SECTION 4: Internal Wallet & Star Helpers
 -- ============================================================================
