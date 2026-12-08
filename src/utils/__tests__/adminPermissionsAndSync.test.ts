@@ -45,6 +45,13 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.delete_card_with_cascade_atomic(text) TO authenticated, service_role;');
 
     expect(sql).toContain("to_regclass('public.individual_proof_attempts') IS NOT NULL");
+    expect(sql).toContain("to_regclass('public.group_members') IS NOT NULL");
+    expect(sql).toContain('DELETE FROM public.group_members WHERE app_id = $1');
+    expect(sql).toContain('DELETE FROM public.group_apps WHERE app_id = $1');
+    expect(sql).toContain('DELETE FROM public.group_app_tasks WHERE app_id = $1');
+    expect(sql).toContain('DELETE FROM public.group_daily_proofs WHERE app_id = $1');
+    expect(sql).toContain('DELETE FROM public.group_private_messages WHERE app_id = $1');
+    expect(sql).toContain('DELETE FROM public.exchange_requests WHERE card_id = $1 OR tester_card_id = $1');
     expect(sql).toContain('CREATE POLICY testhub_storage_admin_select_all ON storage.objects');
     expect(sql).toContain('CREATE POLICY testhub_storage_admin_delete_all ON storage.objects');
     expect(sql).toContain('CREATE POLICY testhub_proofs_private_select ON storage.objects');

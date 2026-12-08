@@ -38,6 +38,10 @@ DECLARE
   v_previous_icon text := '';
   v_proof_paths text[] := ARRAY[]::text[];
   v_attempt_paths text[] := ARRAY[]::text[];
+  v_affected_group_ids uuid[];
+  v_fingerprint_ids uuid[];
+  v_gid uuid;
+  v_remaining integer;
   v_actor_for_log text := COALESCE(v_uid, 'service_role');
 BEGIN
   PERFORM set_config('testhub.internal_call', 'on', true);
@@ -144,6 +148,91 @@ BEGIN
         'استرداد نجوم الضمان المحجوزة عند حذف بطاقة «' || v_card.app_name || '»'
       );
     END IF;
+  END IF;
+
+  -- Clean up legacy group & exchange links safely (releases group_members_app_id_fkey ON DELETE RESTRICT)
+  IF to_regclass('public.group_members') IS NOT NULL THEN
+    EXECUTE $sql$
+      SELECT
+        ARRAY_AGG(DISTINCT gm.group_id),
+        ARRAY_AGG(DISTINCT gm.fingerprint_id) FILTER (WHERE gm.fingerprint_id IS NOT NULL)
+      FROM public.group_members gm
+      WHERE gm.app_id = $1
+    $sql$
+    INTO v_affected_group_ids, v_fingerprint_ids
+    USING v_card.id;
+
+    IF v_affected_group_ids IS NOT NULL
+       AND array_length(v_affected_group_ids, 1) > 0
+       AND to_regclass('public.test_groups') IS NOT NULL THEN
+      EXECUTE $sql$
+        SELECT count(*)
+        FROM (
+          SELECT 1
+          FROM public.test_groups tg
+          WHERE tg.id = ANY($1)
+          ORDER BY tg.id
+          FOR UPDATE
+        ) locked
+      $sql$
+      USING v_affected_group_ids;
+    END IF;
+  END IF;
+
+  IF to_regclass('public.group_private_messages') IS NOT NULL THEN
+    EXECUTE 'DELETE FROM public.group_private_messages WHERE app_id = $1' USING v_card.id;
+  END IF;
+  IF to_regclass('public.group_daily_proof_attempts') IS NOT NULL AND to_regclass('public.group_daily_proofs') IS NOT NULL THEN
+    EXECUTE $sql$
+      DELETE FROM public.group_daily_proof_attempts
+      WHERE proof_id IN (SELECT id FROM public.group_daily_proofs WHERE app_id = $1)
+    $sql$
+    USING v_card.id;
+  END IF;
+  IF to_regclass('public.group_daily_proofs') IS NOT NULL THEN
+    EXECUTE 'DELETE FROM public.group_daily_proofs WHERE app_id = $1' USING v_card.id;
+  END IF;
+  IF to_regclass('public.group_app_tasks') IS NOT NULL THEN
+    EXECUTE 'DELETE FROM public.group_app_tasks WHERE app_id = $1' USING v_card.id;
+  END IF;
+  IF to_regclass('public.group_apps') IS NOT NULL THEN
+    EXECUTE 'DELETE FROM public.group_apps WHERE app_id = $1' USING v_card.id;
+  END IF;
+  IF to_regclass('public.group_members') IS NOT NULL THEN
+    EXECUTE 'DELETE FROM public.group_members WHERE app_id = $1' USING v_card.id;
+  END IF;
+  IF to_regclass('public.app_fingerprints') IS NOT NULL THEN
+    EXECUTE $sql$
+      DELETE FROM public.app_fingerprints
+      WHERE app_id = $1
+         OR ($2 IS NOT NULL AND id = ANY($2))
+    $sql$
+    USING v_card.id, v_fingerprint_ids;
+  END IF;
+
+  IF v_affected_group_ids IS NOT NULL
+     AND to_regclass('public.group_members') IS NOT NULL
+     AND to_regclass('public.test_groups') IS NOT NULL THEN
+    FOREACH v_gid IN ARRAY v_affected_group_ids LOOP
+      EXECUTE 'SELECT COUNT(*)::integer FROM public.group_members gm2 WHERE gm2.group_id = $1'
+      INTO v_remaining
+      USING v_gid;
+
+      EXECUTE 'UPDATE public.test_groups SET member_count = $1, apps_count = $1 WHERE id = $2'
+      USING v_remaining, v_gid;
+    END LOOP;
+  END IF;
+
+  IF to_regclass('public.exchange_requests') IS NOT NULL THEN
+    EXECUTE 'DELETE FROM public.exchange_requests WHERE card_id = $1 OR tester_card_id = $1'
+    USING v_card.id;
+  END IF;
+  IF to_regclass('public.shared_sessions') IS NOT NULL THEN
+    EXECUTE 'DELETE FROM public.shared_sessions WHERE card_id = $1 OR card_id_a = $1 OR card_id_b = $1'
+    USING v_card.id;
+  END IF;
+  IF to_regclass('public.daily_proofs') IS NOT NULL THEN
+    EXECUTE 'DELETE FROM public.daily_proofs WHERE card_id = $1' USING v_card.id;
   END IF;
 
   IF to_regclass('public.reviews') IS NOT NULL THEN
