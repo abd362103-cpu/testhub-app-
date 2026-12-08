@@ -60,6 +60,9 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     const fn = readProjectFile('supabase/functions/admin-sync-action/index.ts');
 
     expect(fn).toContain('admin.auth().verifyIdToken(idToken, true)');
+    expect(fn).toContain('createRemoteJWKSet');
+    expect(fn).toContain('jwtVerify(');
+    expect(fn).toContain('firebaseAdminReady');
     expect(fn).toContain('https://securetoken.google.com/${expectedProjectId}');
     expect(fn).toContain('decodedToken.firebase?.sign_in_provider === "anonymous"');
 
@@ -93,7 +96,7 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(fn).toContain('"delete_card_with_cascade_atomic"');
   });
 
-  it('supabaseDataService invokes admin-sync-action via direct fetch with forced Firebase ID token, apikey, real error propagation, and 404-only fallback', () => {
+  it('supabaseDataService invokes admin-sync-action via direct fetch with forced Firebase ID token, apikey, real error propagation, and safe atomic RPC fallback on 404/network/missing secret', () => {
     const svc = readProjectFile('src/services/supabaseDataService.ts');
 
     expect(svc).toContain('invokeAdminSyncAction(');
@@ -101,6 +104,8 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(svc).toContain('await fbUser.getIdToken(true)');
     expect(svc).toContain('headers.apikey = supabaseAnonKey');
     expect(svc).toContain('if (res.status === 404)');
+    expect(svc).toContain('allowUnconfiguredFallback');
+    expect(svc).toContain('FIREBASE_SERVICE_ACCOUNT');
     expect(svc).toContain('throw new Error(serverMessage)');
 
     expect(svc).toContain("action: 'delete_user'");

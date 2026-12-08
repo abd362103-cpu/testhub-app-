@@ -5,6 +5,7 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.8";
+import { createRemoteJWKSet, jwtVerify } from "https://esm.sh/jose@5.9.6";
 import admin from "npm:firebase-admin@11.11.0";
 
 const rawServiceAccount = (Deno.env.get("FIREBASE_SERVICE_ACCOUNT") ?? "").trim();
@@ -37,11 +38,39 @@ if (!rawServiceAccount) {
   }
 }
 
+const firebaseAdminReady = !firebaseInitError && admin.apps.length > 0;
+
 const expectedProjectId = (
   Deno.env.get("FIREBASE_PROJECT_ID") ||
   serviceAccountProjectId ||
   "testhub-50e79"
 ).trim();
+
+const FIREBASE_JWKS = createRemoteJWKSet(
+  new URL("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com")
+);
+
+async function verifyFirebaseIdToken(idToken: string): Promise<any> {
+  if (firebaseAdminReady) {
+    return await admin.auth().verifyIdToken(idToken, true);
+  }
+
+  const expectedIssuer = `https://securetoken.google.com/${expectedProjectId}`;
+  const { payload } = await jwtVerify(idToken, FIREBASE_JWKS, {
+    issuer: expectedIssuer,
+    audience: expectedProjectId,
+  });
+
+  const sub = typeof payload.sub === "string" ? payload.sub.trim() : "";
+  if (!sub || sub.length > 128) {
+    throw new Error("Invalid Firebase token subject");
+  }
+
+  return {
+    ...payload,
+    uid: sub,
+  };
+}
 
 const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim();
 const supabaseServiceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
@@ -365,9 +394,9 @@ serve(async (req) => {
     });
   }
 
-  if (firebaseInitError || !supabaseAdmin) {
+  if (!supabaseAdmin) {
     return new Response(
-      JSON.stringify({ error: firebaseInitError || "Server configuration error" }),
+      JSON.stringify({ error: "Server configuration error: missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY" }),
       {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -394,7 +423,7 @@ serve(async (req) => {
 
     let decodedToken;
     try {
-      decodedToken = await admin.auth().verifyIdToken(idToken, true);
+      decodedToken = await verifyFirebaseIdToken(idToken);
     } catch {
       return new Response(JSON.stringify({ error: "Invalid or expired Firebase ID Token" }), {
         status: 401,
@@ -544,29 +573,32 @@ serve(async (req) => {
 
       let firebaseUsersDeleted = 0;
       const deletedSet = new Set<string>();
-      for (const uid of allCleanupUids) {
-        try {
-          await admin.auth().deleteUser(uid);
-          deletedSet.add(uid);
-          firebaseUsersDeleted += 1;
-        } catch (fbErr: any) {
-          if (fbErr?.code !== "auth/user-not-found") {
-            console.warn(`Firebase deleteUser warning (${uid}):`, fbErr?.message || fbErr);
+      const targetEmail = typeof rpcData.email === "string" ? rpcData.email.trim().toLowerCase() : "";
+
+      if (firebaseAdminReady) {
+        for (const uid of allCleanupUids) {
+          try {
+            await admin.auth().deleteUser(uid);
+            deletedSet.add(uid);
+            firebaseUsersDeleted += 1;
+          } catch (fbErr: any) {
+            if (fbErr?.code !== "auth/user-not-found") {
+              console.warn(`Firebase deleteUser warning (${uid}):`, fbErr?.message || fbErr);
+            }
           }
         }
-      }
 
-      const targetEmail = typeof rpcData.email === "string" ? rpcData.email.trim().toLowerCase() : "";
-      if (targetEmail && targetEmail !== "abd362103@gmail.com") {
-        try {
-          const userByEmail = await admin.auth().getUserByEmail(targetEmail);
-          if (userByEmail?.uid && !deletedSet.has(userByEmail.uid)) {
-            await admin.auth().deleteUser(userByEmail.uid);
-            firebaseUsersDeleted += 1;
-          }
-        } catch (fbErr: any) {
-          if (fbErr?.code !== "auth/user-not-found") {
-            console.warn(`Firebase getUserByEmail/deleteUser fallback warning:`, fbErr?.message || fbErr);
+        if (targetEmail && targetEmail !== "abd362103@gmail.com") {
+          try {
+            const userByEmail = await admin.auth().getUserByEmail(targetEmail);
+            if (userByEmail?.uid && !deletedSet.has(userByEmail.uid)) {
+              await admin.auth().deleteUser(userByEmail.uid);
+              firebaseUsersDeleted += 1;
+            }
+          } catch (fbErr: any) {
+            if (fbErr?.code !== "auth/user-not-found") {
+              console.warn(`Firebase getUserByEmail/deleteUser fallback warning:`, fbErr?.message || fbErr);
+            }
           }
         }
       }
@@ -581,6 +613,7 @@ serve(async (req) => {
             details: {
               email: targetEmail || null,
               firebase_users_deleted: firebaseUsersDeleted,
+              firebase_sync_skipped: !firebaseAdminReady,
               storage_removed: {
                 public_assets: removedPublicManifest + removedPublicFolders,
                 proofs: removedProofsManifest + removedProofFolders,
@@ -596,6 +629,8 @@ serve(async (req) => {
           deleted: true,
           user_id: targetUserId,
           firebase_users_deleted: firebaseUsersDeleted,
+          firebase_sync_skipped: !firebaseAdminReady,
+          firebase_sync_warning: !firebaseAdminReady ? firebaseInitError : null,
           storage_removed: {
             public_assets: removedPublicManifest + removedPublicFolders,
             proofs: removedProofsManifest + removedProofFolders,
@@ -663,7 +698,7 @@ serve(async (req) => {
       }
 
       let firebaseUsersUpdated = 0;
-      if (nextIsBanned !== null) {
+      if (firebaseAdminReady && nextIsBanned !== null) {
         const firebaseUids: string[] = Array.isArray(rpcData.firebase_uids)
           ? rpcData.firebase_uids.map((u: unknown) => String(u || "").trim()).filter(Boolean)
           : [targetUserId];
@@ -713,6 +748,9 @@ serve(async (req) => {
           success: true,
           user: rpcData.user,
           firebase_users_updated: firebaseUsersUpdated,
+          firebase_sync_skipped: !firebaseAdminReady && nextIsBanned !== null,
+          firebase_sync_warning:
+            !firebaseAdminReady && nextIsBanned !== null ? firebaseInitError : null,
         }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );

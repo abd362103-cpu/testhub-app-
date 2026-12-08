@@ -1435,8 +1435,9 @@ export class SupabaseDataService {
   }
 
   private async invokeAdminSyncAction(
-    payload: Record<string, unknown>
-  ): Promise<{ available: boolean; data?: any }> {
+    payload: Record<string, unknown>,
+    options?: { allowUnconfiguredFallback?: boolean }
+  ): Promise<{ available: boolean; data?: any; fallbackReason?: string }> {
     if (!isSupabaseConfigured || !supabaseUrl) {
       return { available: false };
     }
@@ -1445,7 +1446,12 @@ export class SupabaseDataService {
       throw new Error('Firebase authentication required');
     }
 
-    const idToken = await fbUser.getIdToken(true);
+    let idToken = '';
+    try {
+      idToken = await fbUser.getIdToken(true);
+    } catch {
+      idToken = await fbUser.getIdToken();
+    }
     if (!idToken) {
       throw new Error('Firebase authentication required');
     }
@@ -1459,11 +1465,23 @@ export class SupabaseDataService {
       headers.apikey = supabaseAnonKey;
     }
 
-    const res = await fetch(functionUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-    });
+    let res: Response;
+    try {
+      res = await fetch(functionUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+    } catch (fetchErr: any) {
+      const fetchMsg = String(fetchErr?.message || fetchErr || 'Failed to fetch');
+      if (options?.allowUnconfiguredFallback) {
+        console.warn('[TestHub] admin-sync-action unreachable, falling back to atomic RPC:', fetchMsg);
+        return { available: false, fallbackReason: fetchMsg };
+      }
+      throw new Error(
+        `تعذر الاتصال بوظيفة الخادم (admin-sync-action): ${fetchMsg}`
+      );
+    }
 
     if (res.status === 404) {
       return { available: false };
@@ -1487,6 +1505,19 @@ export class SupabaseDataService {
           rawText ||
           `HTTP ${res.status}`
       ).trim();
+
+      if (
+        options?.allowUnconfiguredFallback &&
+        res.status >= 500 &&
+        /FIREBASE_SERVICE_ACCOUNT|Server configuration error/i.test(serverMessage)
+      ) {
+        console.warn(
+          '[TestHub] admin-sync-action missing server secret, falling back to atomic RPC:',
+          serverMessage
+        );
+        return { available: false, fallbackReason: serverMessage };
+      }
+
       throw new Error(serverMessage);
     }
 
@@ -1500,13 +1531,16 @@ export class SupabaseDataService {
     this.assertAuthenticatedSession('تعديل صلاحيات أو حالة الحساب');
 
     if (partial.isBanned !== undefined) {
-      const edgeRes = await this.invokeAdminSyncAction({
-        action: 'update_user_moderation',
-        target_user_id: userId,
-        ...(partial.isAdmin !== undefined ? { is_admin: partial.isAdmin } : {}),
-        ...(partial.isBanned !== undefined ? { is_banned: partial.isBanned } : {}),
-        ...(partial.isRestricted !== undefined ? { is_restricted: partial.isRestricted } : {}),
-      });
+      const edgeRes = await this.invokeAdminSyncAction(
+        {
+          action: 'update_user_moderation',
+          target_user_id: userId,
+          ...(partial.isAdmin !== undefined ? { is_admin: partial.isAdmin } : {}),
+          ...(partial.isBanned !== undefined ? { is_banned: partial.isBanned } : {}),
+          ...(partial.isRestricted !== undefined ? { is_restricted: partial.isRestricted } : {}),
+        },
+        { allowUnconfiguredFallback: true }
+      );
 
       if (edgeRes.available) {
         if (edgeRes.data?.user) {
@@ -1612,10 +1646,13 @@ export class SupabaseDataService {
   public async deleteUser(userId: string): Promise<void> {
     this.assertAuthenticatedSession('حذف الحساب');
 
-    const edgeRes = await this.invokeAdminSyncAction({
-      action: 'delete_user',
-      target_user_id: userId,
-    });
+    const edgeRes = await this.invokeAdminSyncAction(
+      {
+        action: 'delete_user',
+        target_user_id: userId,
+      },
+      { allowUnconfiguredFallback: true }
+    );
 
     if (edgeRes.available) {
       this.usersCache = this.usersCache.filter((u) => u.id !== userId);
@@ -1959,10 +1996,13 @@ export class SupabaseDataService {
   public async deleteCardWithCascade(cardId: string): Promise<void> {
     this.assertAuthenticatedSession('حذف التطبيق');
 
-    const edgeRes = await this.invokeAdminSyncAction({
-      action: 'delete_card',
-      card_id: cardId,
-    });
+    const edgeRes = await this.invokeAdminSyncAction(
+      {
+        action: 'delete_card',
+        card_id: cardId,
+      },
+      { allowUnconfiguredFallback: true }
+    );
 
     if (edgeRes.available) {
       this.cardsCache = this.cardsCache.filter((c) => c.id !== cardId);
