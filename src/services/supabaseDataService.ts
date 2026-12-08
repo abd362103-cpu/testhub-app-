@@ -1,5 +1,7 @@
 import {
   supabase,
+  supabaseUrl,
+  supabaseAnonKey,
   isSupabaseConfigured,
   getValidatedFirebaseIdToken,
   formatSupabaseError,
@@ -1435,64 +1437,60 @@ export class SupabaseDataService {
   private async invokeAdminSyncAction(
     payload: Record<string, unknown>
   ): Promise<{ available: boolean; data?: any }> {
-    if (!isSupabaseConfigured) {
+    if (!isSupabaseConfigured || !supabaseUrl) {
       return { available: false };
     }
-    const idToken = await getValidatedFirebaseIdToken(true);
+    const fbUser = auth?.currentUser;
+    if (!fbUser) {
+      throw new Error('Firebase authentication required');
+    }
+
+    const idToken = await fbUser.getIdToken(true);
     if (!idToken) {
       throw new Error('Firebase authentication required');
     }
 
-    let data: any = null;
-    let error: any = null;
-    try {
-      const res = await supabase.functions.invoke('admin-sync-action', {
-        body: payload,
-        headers: {
-          Authorization: `Bearer ${idToken}`,
-        },
-      });
-      data = res.data;
-      error = res.error;
-    } catch (invokeErr: any) {
-      const errName = String(invokeErr?.name || '');
-      const errMsg = String(invokeErr?.message || '');
-      if (errName === 'FunctionsFetchError' || errMsg.includes('404')) {
-        return { available: false };
-      }
-      throw new Error(formatSupabaseError(invokeErr, 'فشل تنفيذ الإجراء الإداري المتزامن.'));
+    const functionUrl = `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/admin-sync-action`;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    };
+    if (supabaseAnonKey) {
+      headers.apikey = supabaseAnonKey;
     }
 
-    if (error) {
-      const status = Number(error?.context?.status ?? error?.status ?? 0);
-      const errName = String(error?.name || '');
-      let errMsg = String(error?.message || '');
+    const res = await fetch(functionUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
 
-      if (error?.context && typeof error.context.json === 'function') {
-        try {
-          const parsedBody = await error.context.json();
-          if (parsedBody?.error || parsedBody?.message) {
-            errMsg = String(parsedBody.error || parsedBody.message);
-          }
-        } catch {
-          // ignore parse failure
-        }
-      }
-
-      if (
-        status === 404 ||
-        errName === 'FunctionsFetchError' ||
-        (status === 500 && errMsg.includes('Server configuration error'))
-      ) {
-        return { available: false };
-      }
-
-      throw new Error(
-        formatSupabaseError({ message: errMsg }, 'فشل تنفيذ الإجراء الإداري المتزامن.')
-      );
+    if (res.status === 404) {
+      return { available: false };
     }
 
-    return { available: true, data };
+    const rawText = await res.text().catch(() => '');
+    let parsed: any = null;
+    if (rawText) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!res.ok) {
+      const serverMessage = String(
+        parsed?.error ||
+          parsed?.message ||
+          parsed?.details ||
+          rawText ||
+          `HTTP ${res.status}`
+      ).trim();
+      throw new Error(serverMessage);
+    }
+
+    return { available: true, data: parsed ?? {} };
   }
 
   public async updateUserModeration(
@@ -1653,33 +1651,11 @@ export class SupabaseDataService {
       return;
     }
 
-    if (rpcErr && !isRpcMissingError(rpcErr)) {
+    if (rpcErr) {
       throw new Error(formatSupabaseError(rpcErr, 'فشل حذف الحساب من قاعدة البيانات.'));
     }
 
-    const { data: remoteCards, error: cardsFetchErr } = await supabase
-      .from('cards')
-      .select('id')
-      .eq('owner_id', userId);
-    if (cardsFetchErr) {
-      throw new Error(formatSupabaseError(cardsFetchErr, 'فشل جلب بطاقات المستخدم تمهيداً لحذفه.'));
-    }
-
-    if (remoteCards && remoteCards.length > 0) {
-      for (const rc of remoteCards) {
-        await this.deleteCardWithCascade(rc.id);
-      }
-    }
-
-    await supabase.from('notifications').delete().eq('user_id', userId);
-
-    const { error: delUserErr } = await supabase.from('users').delete().eq('id', userId);
-    if (delUserErr) {
-      throw new Error(formatSupabaseError(delUserErr, 'فشل حذف الحساب من قاعدة البيانات.'));
-    }
-
-    this.usersCache = this.usersCache.filter((u) => u.id !== userId);
-    this.notifyUserListeners();
+    throw new Error('لم تُرجع قاعدة البيانات تأكيد حذف الحساب.');
   }
 
   public async updateUserProfile(

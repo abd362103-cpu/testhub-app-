@@ -751,6 +751,16 @@ export function formatSupabaseError(error: any, fallbackMessage: string): string
     return 'نوع الملف غير مدعوم في حاوية التخزين (المسموح: PNG و JPEG و WebP).';
   }
   if (
+    rawMessage.includes('CALLER_NOT_FOUND') ||
+    rawMessage.includes('CALLER_NOT_ADMIN') ||
+    rawMessage.includes('CALLER_BANNED') ||
+    rawMessage.includes('CALLER_UNVERIFIED') ||
+    rawMessage.includes('CALLER_INSUFFICIENT_PERMISSION') ||
+    lower.includes('origin not allowed')
+  ) {
+    return rawMessage;
+  }
+  if (
     code === '42501' ||
     status === 403 ||
     lower.includes('row-level security') ||

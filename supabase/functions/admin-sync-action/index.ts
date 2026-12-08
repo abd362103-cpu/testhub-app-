@@ -61,6 +61,30 @@ const allowedOrigins = (
   .map((o) => o.trim())
   .filter(Boolean);
 
+function isTrustedAppOrigin(origin: string): boolean {
+  if (!origin) return true;
+  if (allowedOrigins.length === 0) {
+    // Allow browser Origin when ALLOWED_ORIGINS is not explicitly restricted
+    return true;
+  }
+  if (allowedOrigins.includes(origin) || allowedOrigins.includes("*")) {
+    return true;
+  }
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    return (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host.endsWith(".run.app") ||
+      host.endsWith(".web.app") ||
+      host.endsWith(".firebaseapp.com") ||
+      host.endsWith(".vercel.app")
+    );
+  } catch {
+    return false;
+  }
+}
+
 function buildCorsHeaders(req: Request): { headers: Record<string, string>; originAllowed: boolean } {
   const origin = (req.headers.get("Origin") || "").trim();
   const headers: Record<string, string> = {
@@ -73,7 +97,7 @@ function buildCorsHeaders(req: Request): { headers: Record<string, string>; orig
     return { headers, originAllowed: true };
   }
 
-  if (allowedOrigins.includes(origin)) {
+  if (isTrustedAppOrigin(origin)) {
     headers["Access-Control-Allow-Origin"] = origin;
     return { headers, originAllowed: true };
   }
@@ -136,6 +160,76 @@ async function removeStorageManifest(
   return removed;
 }
 
+async function listStorageFilesRecursively(
+  bucket: "public-assets" | "proofs",
+  folderPrefix: string,
+  depth = 0
+): Promise<string[]> {
+  if (!supabaseAdmin || !folderPrefix || depth > 10) return [];
+  const collected: string[] = [];
+  let offset = 0;
+  const pageSize = 1000;
+
+  while (true) {
+    const { data, error } = await supabaseAdmin.storage.from(bucket).list(folderPrefix, {
+      limit: pageSize,
+      offset,
+    });
+    if (error || !Array.isArray(data) || data.length === 0) {
+      break;
+    }
+
+    for (const entry of data) {
+      if (!entry?.name || entry.name === ".emptyFolderPlaceholder") continue;
+      const fullPath = `${folderPrefix}/${entry.name}`;
+      // Supabase Storage returns id: null for subdirectories
+      if (entry.id === null) {
+        const nested = await listStorageFilesRecursively(bucket, fullPath, depth + 1);
+        collected.push(...nested);
+      } else {
+        collected.push(fullPath);
+      }
+    }
+
+    if (data.length < pageSize) {
+      break;
+    }
+    offset += pageSize;
+  }
+
+  return collected;
+}
+
+async function removeStorageFoldersForUids(
+  bucket: "public-assets" | "proofs",
+  uids: string[]
+): Promise<number> {
+  if (!supabaseAdmin || uids.length === 0) return 0;
+  const allFilePaths = new Set<string>();
+
+  for (const uid of uids) {
+    const cleanUid = uid.replace(/^\/+|\/+$/g, "");
+    if (!cleanUid) continue;
+    const files = await listStorageFilesRecursively(bucket, cleanUid);
+    for (const filePath of files) {
+      allFilePaths.add(filePath);
+    }
+  }
+
+  const pathsArray = Array.from(allFilePaths);
+  if (pathsArray.length === 0) return 0;
+
+  let removed = 0;
+  for (let i = 0; i < pathsArray.length; i += 100) {
+    const chunk = pathsArray.slice(i, i + 100);
+    const { error } = await supabaseAdmin.storage.from(bucket).remove(chunk);
+    if (!error) {
+      removed += chunk.length;
+    }
+  }
+  return removed;
+}
+
 function resolveOptionalBoolean(
   body: Record<string, unknown>,
   snakeKey: string,
@@ -144,6 +238,107 @@ function resolveOptionalBoolean(
   if (typeof body[snakeKey] === "boolean") return body[snakeKey] as boolean;
   if (typeof body[camelKey] === "boolean") return body[camelKey] as boolean;
   return null;
+}
+
+interface CallerUserRow {
+  id: string;
+  email: string;
+  is_admin: boolean;
+  is_banned: boolean;
+  is_restricted: boolean;
+  is_email_verified: boolean;
+  staff_role: string | null;
+  staff_permissions: Record<string, unknown> | null;
+}
+
+async function resolveCallerUser(decodedToken: any): Promise<{
+  user: CallerUserRow | null;
+  resolvedCallerId: string;
+  errorCode?: string;
+  errorMessage?: string;
+}> {
+  if (!supabaseAdmin) {
+    return {
+      user: null,
+      resolvedCallerId: "",
+      errorCode: "SERVER_NOT_CONFIGURED",
+      errorMessage: "Server configuration error",
+    };
+  }
+
+  const rawUid = String(decodedToken?.uid || "").trim();
+  const tokenEmail = String(decodedToken?.email || "").trim().toLowerCase();
+  const isEmailVerified = Boolean(decodedToken?.email_verified);
+
+  if (!rawUid || !isEmailVerified) {
+    return {
+      user: null,
+      resolvedCallerId: rawUid,
+      errorCode: "CALLER_UNVERIFIED",
+      errorMessage: "CALLER_UNVERIFIED: يجب تأكيد البريد الإلكتروني في Firebase Authentication أولاً.",
+    };
+  }
+
+  const selectCols =
+    "id, email, is_admin, is_banned, is_restricted, is_email_verified, staff_role, staff_permissions";
+
+  // 1. Lookup via user_identity_mappings
+  const { data: mappingRow } = await supabaseAdmin
+    .from("user_identity_mappings")
+    .select("user_id")
+    .eq("firebase_uid", rawUid)
+    .maybeSingle();
+
+  if (mappingRow?.user_id) {
+    const mappedId = String(mappingRow.user_id).trim();
+    const { data: mappedUser } = await supabaseAdmin
+      .from("users")
+      .select(selectCols)
+      .eq("id", mappedId)
+      .maybeSingle();
+    if (mappedUser) {
+      return { user: mappedUser as CallerUserRow, resolvedCallerId: String(mappedUser.id) };
+    }
+  }
+
+  // 2. Direct match on public.users.id = rawUid
+  const { data: directUser } = await supabaseAdmin
+    .from("users")
+    .select(selectCols)
+    .eq("id", rawUid)
+    .maybeSingle();
+
+  if (directUser) {
+    return { user: directUser as CallerUserRow, resolvedCallerId: String(directUser.id) };
+  }
+
+  // 3. Verified email safety fallback (LOWER(email) = LOWER(decodedToken.email))
+  if (tokenEmail) {
+    const escapedEmail = tokenEmail.replace(/[%_]/g, "\\$&");
+    const { data: emailCandidates } = await supabaseAdmin
+      .from("users")
+      .select(selectCols)
+      .ilike("email", escapedEmail);
+
+    const exactEmailMatch = (emailCandidates || []).find(
+      (row: any) => String(row?.email || "").trim().toLowerCase() === tokenEmail
+    );
+
+    if (exactEmailMatch) {
+      return {
+        user: exactEmailMatch as CallerUserRow,
+        resolvedCallerId: String(exactEmailMatch.id),
+      };
+    }
+  }
+
+  return {
+    user: null,
+    resolvedCallerId: rawUid,
+    errorCode: "CALLER_NOT_FOUND",
+    errorMessage:
+      `CALLER_NOT_FOUND: لم يتم العثور على سجل الحساب المنفذ (${rawUid}) في public.users.`,
+  };
 }
 
 serve(async (req) => {
@@ -171,10 +366,13 @@ serve(async (req) => {
   }
 
   if (firebaseInitError || !supabaseAdmin) {
-    return new Response(JSON.stringify({ error: "Server configuration error" }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    return new Response(
+      JSON.stringify({ error: firebaseInitError || "Server configuration error" }),
+      {
+        status: 500,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      }
+    );
   }
 
   try {
@@ -219,36 +417,47 @@ serve(async (req) => {
       });
     }
 
-    const rawCallerUid = (decodedToken.uid || "").trim();
-    if (!rawCallerUid || !Boolean(decodedToken.email_verified)) {
-      return new Response(JSON.stringify({ error: "Verified Firebase authentication required" }), {
-        status: 403,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    const callerResolution = await resolveCallerUser(decodedToken);
+    if (!callerResolution.user) {
+      return new Response(
+        JSON.stringify({
+          error: callerResolution.errorMessage || "CALLER_NOT_FOUND",
+          code: callerResolution.errorCode || "CALLER_NOT_FOUND",
+        }),
+        {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        }
+      );
     }
 
-    // Resolve mapped user_id if the caller uses a bridged Firebase UID
-    let resolvedCallerId = rawCallerUid;
-    const { data: mappingRow } = await supabaseAdmin
-      .from("user_identity_mappings")
-      .select("user_id")
-      .eq("firebase_uid", rawCallerUid)
-      .maybeSingle();
-    if (mappingRow?.user_id) {
-      resolvedCallerId = String(mappingRow.user_id).trim();
+    const callerUser = callerResolution.user;
+    const resolvedCallerId = callerResolution.resolvedCallerId;
+
+    if (callerUser.is_banned) {
+      return new Response(
+        JSON.stringify({
+          error: "CALLER_BANNED: حساب المنفذ محظور ولا يمكنه تنفيذ إجراءات إدارية.",
+          code: "CALLER_BANNED",
+        }),
+        {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        }
+      );
     }
 
-    const { data: callerUser, error: callerErr } = await supabaseAdmin
-      .from("users")
-      .select("id, is_admin, is_banned, is_restricted, is_email_verified, staff_role, staff_permissions")
-      .eq("id", resolvedCallerId)
-      .maybeSingle();
-
-    if (callerErr || !callerUser || callerUser.is_banned || !callerUser.is_email_verified) {
-      return new Response(JSON.stringify({ error: "Forbidden: active verified account required" }), {
-        status: 403,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    if (!callerUser.is_email_verified) {
+      return new Response(
+        JSON.stringify({
+          error: "CALLER_UNVERIFIED: حساب المنفذ غير مفعّل في قاعدة البيانات.",
+          code: "CALLER_UNVERIFIED",
+        }),
+        {
+          status: 403,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        }
+      );
     }
 
     const isAdmin = Boolean(callerUser.is_admin);
@@ -280,10 +489,16 @@ serve(async (req) => {
 
     if (action === "delete_user") {
       if (!isAdmin) {
-        return new Response(JSON.stringify({ error: "Forbidden: admin role required" }), {
-          status: 403,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
+        return new Response(
+          JSON.stringify({
+            error: "CALLER_NOT_ADMIN: حذف حسابات المستخدمين متاح للأدمن الرئيسي فقط.",
+            code: "CALLER_NOT_ADMIN",
+          }),
+          {
+            status: 403,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          }
+        );
       }
 
       const targetUserId = String(body.target_user_id || body.targetUserId || "").trim();
@@ -294,10 +509,12 @@ serve(async (req) => {
         });
       }
 
-      const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc("admin_delete_user_atomic", {
-        p_target_user_id: targetUserId,
-        p_actor_id: resolvedCallerId,
-      });
+      const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
+        "admin_delete_user_atomic",
+        {
+          p_target_user_id: targetUserId,
+        }
+      );
 
       if (rpcErr || !rpcData) {
         return new Response(
@@ -306,19 +523,28 @@ serve(async (req) => {
         );
       }
 
-      const removedPublic = await removeStorageManifest(
-        "public-assets",
-        rpcData.public_asset_urls ?? rpcData.public_asset_paths
-      );
-      const removedProofs = await removeStorageManifest("proofs", rpcData.proof_storage_paths);
-
       const firebaseUids: string[] = Array.isArray(rpcData.firebase_uids)
         ? rpcData.firebase_uids.map((u: unknown) => String(u || "").trim()).filter(Boolean)
         : [targetUserId];
+      const allCleanupUids = Array.from(new Set([targetUserId, ...firebaseUids]));
+
+      const removedPublicManifest = await removeStorageManifest(
+        "public-assets",
+        rpcData.public_asset_urls ?? rpcData.public_asset_paths
+      );
+      const removedProofsManifest = await removeStorageManifest(
+        "proofs",
+        rpcData.proof_storage_paths
+      );
+      const removedPublicFolders = await removeStorageFoldersForUids(
+        "public-assets",
+        allCleanupUids
+      );
+      const removedProofFolders = await removeStorageFoldersForUids("proofs", allCleanupUids);
 
       let firebaseUsersDeleted = 0;
       const deletedSet = new Set<string>();
-      for (const uid of firebaseUids) {
+      for (const uid of allCleanupUids) {
         try {
           await admin.auth().deleteUser(uid);
           deletedSet.add(uid);
@@ -345,6 +571,25 @@ serve(async (req) => {
         }
       }
 
+      if (!rpcData.already_missing) {
+        await supabaseAdmin
+          .from("admin_audit_logs")
+          .insert({
+            actor_id: resolvedCallerId,
+            action_type: "admin_delete_user",
+            target_user_id: targetUserId,
+            details: {
+              email: targetEmail || null,
+              firebase_users_deleted: firebaseUsersDeleted,
+              storage_removed: {
+                public_assets: removedPublicManifest + removedPublicFolders,
+                proofs: removedProofsManifest + removedProofFolders,
+              },
+            },
+          })
+          .then(() => {}, () => {});
+      }
+
       return new Response(
         JSON.stringify({
           success: true,
@@ -352,8 +597,8 @@ serve(async (req) => {
           user_id: targetUserId,
           firebase_users_deleted: firebaseUsersDeleted,
           storage_removed: {
-            public_assets: removedPublic,
-            proofs: removedProofs,
+            public_assets: removedPublicManifest + removedPublicFolders,
+            proofs: removedProofsManifest + removedProofFolders,
           },
         }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -362,10 +607,16 @@ serve(async (req) => {
 
     if (action === "update_user_moderation") {
       if (!canModerateUsers) {
-        return new Response(JSON.stringify({ error: "Forbidden: moderate_users permission required" }), {
-          status: 403,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
+        return new Response(
+          JSON.stringify({
+            error: "CALLER_INSUFFICIENT_PERMISSION: صلاحية moderate_users مطلوبة.",
+            code: "CALLER_INSUFFICIENT_PERMISSION",
+          }),
+          {
+            status: 403,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          }
+        );
       }
 
       const targetUserId = String(body.target_user_id || body.targetUserId || "").trim();
@@ -381,10 +632,16 @@ serve(async (req) => {
       const nextIsRestricted = resolveOptionalBoolean(body, "is_restricted", "isRestricted");
 
       if (nextIsAdmin !== null && !isAdmin) {
-        return new Response(JSON.stringify({ error: "Forbidden: only admin can alter is_admin" }), {
-          status: 403,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
+        return new Response(
+          JSON.stringify({
+            error: "CALLER_NOT_ADMIN: تعديل صلاحية الأدمن متاح للأدمن الرئيسي فقط.",
+            code: "CALLER_NOT_ADMIN",
+          }),
+          {
+            status: 403,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          }
+        );
       }
 
       const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc(
@@ -480,19 +737,28 @@ serve(async (req) => {
         const isOwner = cardRow.owner_id === resolvedCallerId;
         if (!canManageCards && !isOwner) {
           return new Response(
-            JSON.stringify({ error: "Forbidden: card owner or manage_cards permission required" }),
+            JSON.stringify({
+              error: "CALLER_NOT_ADMIN: حذف هذا التطبيق متاح للمالك أو للأدمن/المشرف المخوّل فقط.",
+              code: "CALLER_NOT_ADMIN",
+            }),
             { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         }
         if (!isAdmin && callerUser.is_restricted) {
           return new Response(
-            JSON.stringify({ error: "Forbidden: restricted accounts cannot delete applications" }),
+            JSON.stringify({
+              error: "CALLER_RESTRICTED: الحسابات المقيدة لا يمكنها حذف التطبيقات.",
+              code: "CALLER_RESTRICTED",
+            }),
             { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         }
       } else if (!canManageCards) {
         return new Response(
-          JSON.stringify({ error: "Forbidden: manage_cards permission required" }),
+          JSON.stringify({
+            error: "CALLER_NOT_ADMIN: صلاحية manage_cards مطلوبة لحذف البطاقة.",
+            code: "CALLER_NOT_ADMIN",
+          }),
           { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
@@ -549,10 +815,16 @@ serve(async (req) => {
 
     if (action === "cleanup_card_storage") {
       if (!canManageCards) {
-        return new Response(JSON.stringify({ error: "Forbidden: manage_cards permission required" }), {
-          status: 403,
-          headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
+        return new Response(
+          JSON.stringify({
+            error: "CALLER_INSUFFICIENT_PERMISSION: صلاحية manage_cards مطلوبة.",
+            code: "CALLER_INSUFFICIENT_PERMISSION",
+          }),
+          {
+            status: 403,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          }
+        );
       }
 
       const removedPublic = await removeStorageManifest("public-assets", body.public_asset_paths);
@@ -574,10 +846,13 @@ serve(async (req) => {
       status: 400,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
-  } catch {
-    return new Response(JSON.stringify({ error: "Internal server error" }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+  } catch (err: any) {
+    return new Response(
+      JSON.stringify({ error: String(err?.message || "Internal server error") }),
+      {
+        status: 500,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      }
+    );
   }
 });

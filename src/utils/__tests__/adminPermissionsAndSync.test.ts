@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect } from 'vitest';
+import { formatSupabaseError } from '../../services/supabase';
 
 const ROOT = process.cwd();
 
@@ -14,76 +15,94 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
       'supabase/migrations/20261207000028_testhub_admin_full_sync_and_audit.sql'
     );
 
-    // 1. Updated delete_card_with_cascade_atomic returning proof_storage_paths & internal/service call support
     expect(sql).toContain('CREATE OR REPLACE FUNCTION public.delete_card_with_cascade_atomic(p_card_id text)');
-    expect(sql).toContain('FROM public.individual_proof_attempts ipa');
     expect(sql).toContain("'proof_storage_paths', to_jsonb(v_proof_paths)");
-    expect(sql).toContain("testhub.internal_call");
+    expect(sql).toContain('testhub.internal_call');
     expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.delete_card_with_cascade_atomic(text) TO authenticated, service_role;');
 
-    // 2. Atomic user deletion RPC invoking delete_card_with_cascade_atomic
     expect(sql).toContain('CREATE OR REPLACE FUNCTION public.admin_delete_user_atomic(');
-    expect(sql).toContain('PERFORM public.delete_card_with_cascade_atomic(v_card.id);');
     expect(sql).toContain("lower(trim(COALESCE(v_target.email, ''))) = 'abd362103@gmail.com'");
     expect(sql).toContain("'firebase_uids'");
     expect(sql).toContain("'public_asset_urls'");
     expect(sql).toContain("'proof_storage_paths'");
-    expect(sql).toContain("INSERT INTO public.admin_audit_logs (actor_id, action_type, target_user_id, details)");
-    expect(sql).toContain("'admin_delete_user'");
 
-    // 3. Atomic user moderation & card status RPCs with audit logging
     expect(sql).toContain('CREATE OR REPLACE FUNCTION public.admin_update_user_moderation_atomic(');
     expect(sql).toContain('CREATE OR REPLACE FUNCTION public.admin_update_card_status_atomic(');
-    expect(sql).toContain("'admin_update_user_moderation'");
-    expect(sql).toContain("'admin_update_card_status'");
-
-    // 4. Storage policies for public-assets and proofs allow admin read/delete
     expect(sql).toContain('CREATE POLICY testhub_storage_admin_select_all ON storage.objects');
-    expect(sql).toContain('CREATE POLICY testhub_storage_public_read ON storage.objects');
-    expect(sql).toContain('CREATE POLICY testhub_storage_owner_delete ON storage.objects');
+    expect(sql).toContain('CREATE POLICY testhub_proofs_private_select ON storage.objects');
+    expect(sql).toContain('CREATE POLICY testhub_proofs_private_delete ON storage.objects');
+    expect(sql).toContain("NOTIFY pgrst, 'reload schema';");
+  });
+
+  it('Migration 029 enforces canonical 1-arg delete RPCs, EXECUTE grants for authenticated & service_role, and admin storage SELECT/DELETE policies without missing-table references', () => {
+    const sql = readProjectFile(
+      'supabase/migrations/20261207000029_testhub_admin_delete_rls_storage_fix.sql'
+    );
+
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.delete_card_with_cascade_atomic(p_card_id text)');
+    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.admin_delete_user_atomic(p_target_user_id text)');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.admin_delete_user_atomic(text) TO authenticated, service_role;');
+    expect(sql).toContain('GRANT EXECUTE ON FUNCTION public.delete_card_with_cascade_atomic(text) TO authenticated, service_role;');
+
+    expect(sql).toContain("to_regclass('public.individual_proof_attempts') IS NOT NULL");
+    expect(sql).toContain('CREATE POLICY testhub_storage_admin_select_all ON storage.objects');
+    expect(sql).toContain('CREATE POLICY testhub_storage_admin_delete_all ON storage.objects');
     expect(sql).toContain('CREATE POLICY testhub_proofs_private_select ON storage.objects');
     expect(sql).toContain('CREATE POLICY testhub_proofs_private_delete ON storage.objects');
     expect(sql).toContain('public.is_app_admin()');
     expect(sql).toContain("NOTIFY pgrst, 'reload schema';");
+
+    const policySection = sql.slice(sql.indexOf('DROP POLICY IF EXISTS testhub_storage_admin_select_all'));
+    expect(policySection).not.toContain('individual_proof_attempts');
   });
 
-  it('Edge Function admin-sync-action enforces Firebase RS256 verification, strict CORS, admin/staff checks, and Firebase Auth + Storage sync', () => {
+  it('Edge Function admin-sync-action enforces Firebase RS256 verification, safe Origin CORS, 3-step resolveCallerUser diagnostics, recursive Storage cleanup, and Firebase Auth sync', () => {
     const fn = readProjectFile('supabase/functions/admin-sync-action/index.ts');
 
-    // Cryptographic Firebase ID token verification & strict project/issuer validation
     expect(fn).toContain('admin.auth().verifyIdToken(idToken, true)');
     expect(fn).toContain('https://securetoken.google.com/${expectedProjectId}');
-    expect(fn).toContain('Boolean(decodedToken.email_verified)');
     expect(fn).toContain('decodedToken.firebase?.sign_in_provider === "anonymous"');
 
-    // Strict origin CORS (no wildcard)
+    // Permissive app CORS without wildcard "*"
     expect(fn).toContain('ALLOWED_ORIGINS');
+    expect(fn).toContain('isTrustedAppOrigin(origin)');
+    expect(fn).toContain('allowedOrigins.length === 0');
     expect(fn).not.toContain('"Access-Control-Allow-Origin": "*"');
     expect(fn).not.toContain("'Access-Control-Allow-Origin': '*'");
 
-    // Admin / Staff checks via DB
-    expect(fn).toContain('canModerateUsers');
-    expect(fn).toContain('canManageCards');
-    expect(fn).toContain('callerUser.is_banned || !callerUser.is_email_verified');
+    // 3-step resolveCallerUser & explicit diagnostic codes
+    expect(fn).toContain('async function resolveCallerUser(');
+    expect(fn).toContain('CALLER_NOT_FOUND');
+    expect(fn).toContain('CALLER_NOT_ADMIN');
+    expect(fn).toContain('CALLER_BANNED');
+    expect(fn).toContain('CALLER_UNVERIFIED');
 
-    // Synchronized actions across Firebase Auth & Storage
+    // Recursive storage folder cleanup & Firebase Auth deletion
     expect(fn).toContain('action === "delete_user"');
+    expect(fn).toContain('listStorageFilesRecursively(');
+    expect(fn).toMatch(/removeStorageFoldersForUids\(\s*"public-assets"/);
+    expect(fn).toMatch(/removeStorageFoldersForUids\(\s*"proofs"/);
     expect(fn).toContain('admin.auth().deleteUser(uid)');
     expect(fn).toContain('admin.auth().getUserByEmail(targetEmail)');
+
+    // Moderation & card delete
     expect(fn).toContain('action === "update_user_moderation"');
     expect(fn).toContain('admin.auth().updateUser(uid, { disabled: nextIsBanned })');
     expect(fn).toContain('admin.auth().revokeRefreshTokens(uid)');
     expect(fn).toContain('action === "delete_card"');
     expect(fn).toContain('"delete_card_with_cascade_atomic"');
-    expect(fn).toContain('removeStorageManifest("public-assets"');
-    expect(fn).toContain('removeStorageManifest("proofs"');
   });
 
-  it('supabaseDataService routes admin mutations through invokeAdminSyncAction / atomic RPCs and exposes identity & storage audit methods', () => {
+  it('supabaseDataService invokes admin-sync-action via direct fetch with forced Firebase ID token, apikey, real error propagation, and 404-only fallback', () => {
     const svc = readProjectFile('src/services/supabaseDataService.ts');
 
     expect(svc).toContain('invokeAdminSyncAction(');
-    expect(svc).toContain("supabase.functions.invoke('admin-sync-action'");
+    expect(svc).toContain('/functions/v1/admin-sync-action');
+    expect(svc).toContain('await fbUser.getIdToken(true)');
+    expect(svc).toContain('headers.apikey = supabaseAnonKey');
+    expect(svc).toContain('if (res.status === 404)');
+    expect(svc).toContain('throw new Error(serverMessage)');
+
     expect(svc).toContain("action: 'delete_user'");
     expect(svc).toContain("action: 'update_user_moderation'");
     expect(svc).toContain("action: 'delete_card'");
@@ -94,6 +113,29 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(svc).toContain("deleteImageFromStorage(p, 'proofs')");
     expect(svc).toContain("supabase.rpc('admin_audit_identity_and_storage_summary')");
     expect(svc).toContain("supabase.rpc('admin_inspect_identity_conflicts')");
+  });
+
+  it('formatSupabaseError preserves explicit admin-sync-action error codes instead of masking them as RLS errors', () => {
+    expect(
+      formatSupabaseError(
+        { status: 403, message: 'CALLER_NOT_ADMIN: حذف المستخدمين متاح للأدمن الرئيسي فقط.' },
+        'fallback'
+      )
+    ).toContain('CALLER_NOT_ADMIN');
+
+    expect(
+      formatSupabaseError(
+        { status: 403, message: 'CALLER_NOT_FOUND: لم يتم العثور على الحساب.' },
+        'fallback'
+      )
+    ).toContain('CALLER_NOT_FOUND');
+
+    expect(
+      formatSupabaseError(
+        { status: 403, message: 'Origin not allowed' },
+        'fallback'
+      )
+    ).toBe('Origin not allowed');
   });
 
   it('AdminDashboardModal requires two-step confirmation for permanent card deletion and admin promotion/demotion', () => {

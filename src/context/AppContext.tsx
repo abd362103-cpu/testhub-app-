@@ -1993,11 +1993,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return true;
     } catch (err: unknown) {
       console.error('Delete card error:', err);
-      addToast(
-        'فشل حذف التطبيق',
-        formatSupabaseError(err, 'حدث خطأ أثناء محاولة حذف التطبيق.'),
-        'error'
-      );
+      const { message: directMessage } = getErrorInfo(err);
+      const formattedMessage =
+        directMessage &&
+        (directMessage.includes('CALLER_') ||
+          directMessage.includes('Origin') ||
+          directMessage.includes('Forbidden') ||
+          directMessage.includes('admin-sync-action'))
+          ? directMessage
+          : formatSupabaseError(err, 'حدث خطأ أثناء محاولة حذف التطبيق.');
+      addToast('فشل حذف التطبيق', formattedMessage, 'error');
       return false;
     }
   };

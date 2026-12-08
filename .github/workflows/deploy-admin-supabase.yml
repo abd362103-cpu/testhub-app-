@@ -7,6 +7,7 @@ on:
       - main
     paths:
       - "supabase/migrations/20261207000028_testhub_admin_full_sync_and_audit.sql"
+      - "supabase/migrations/20261207000029_testhub_admin_delete_rls_storage_fix.sql"
       - "supabase/functions/admin-sync-action/**"
 
 jobs:
@@ -33,10 +34,12 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y postgresql-client
 
-      - name: Apply Admin SQL Migration (028)
+      - name: Apply Admin SQL Migrations (028 & 029)
         run: |
           test -f supabase/migrations/20261207000028_testhub_admin_full_sync_and_audit.sql
+          test -f supabase/migrations/20261207000029_testhub_admin_delete_rls_storage_fix.sql
           psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261207000028_testhub_admin_full_sync_and_audit.sql
+          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261207000029_testhub_admin_delete_rls_storage_fix.sql
 
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1
