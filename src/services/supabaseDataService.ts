@@ -626,7 +626,7 @@ export async function resolveAndSyncUserIdentity(
       code: errCode || 'SUPABASE_AUTH_TOKEN_REJECTED',
       userMessage:
         'رفض خادم Supabase رمز مصادقة Supabase غير صالح. تحقق من صلاحية الجلسة ثم أعد تسجيل الدخول.',
-      technicalReason: rawMsg || errCode || 'JWT rejected by Supabase Third-Party Auth',
+      technicalReason: rawMsg || errCode || 'JWT rejected by Supabase Supabase Auth',
     });
   }
 
