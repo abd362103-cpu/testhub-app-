@@ -16,6 +16,9 @@ import {
   History,
   Award,
   AlertTriangle,
+  Activity,
+  FileText,
+  Receipt,
   ArrowLeftRight,
 } from 'lucide-react';
 import {
