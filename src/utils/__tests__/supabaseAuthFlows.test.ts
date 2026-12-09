@@ -414,7 +414,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
     expect(badRoleRt).toEqual({
       authenticated: false,
       uid: rtUid,
-      reason: 'missing_authenticated_role_claim',
+      reason: 'invalid_supabase_auth_role_or_audience',
     });
     expect(setAuthSpy).not.toHaveBeenCalledWith(anonRoleJwt);
 
