@@ -49,7 +49,6 @@ function extractBearerToken(headersInit?: HeadersInit): string | null {
 }
 
 export interface ParsedJwtClaims {
-  headerAlg?: string;
   exp?: number;
   sub?: string;
   iss?: string;
@@ -59,60 +58,39 @@ export interface ParsedJwtClaims {
   emailVerified?: boolean;
 }
 
-export function inspectFirebaseIdTokenClaims(token: string): ParsedJwtClaims | null {
+function parseJwtMetadataSafe(token: string): ParsedJwtClaims | null {
   if (typeof token !== 'string') return null;
   const parts = token.split('.');
-  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
-    return null;
-  }
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return null;
   try {
-    const decodeB64Url = (segment: string) => {
-      const padded =
-        segment.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((segment.length + 3) % 4);
+    const decode = (segment: string) => {
+      const padded = segment.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((segment.length + 3) % 4);
       const binary = atob(padded);
       const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-      const utf8 = new TextDecoder().decode(bytes);
-      return JSON.parse(utf8);
+      return JSON.parse(new TextDecoder().decode(bytes));
     };
-    const header = decodeB64Url(parts[0]);
-    const payload = decodeB64Url(parts[1]);
+    const payload = decode(parts[1]);
     return {
-      headerAlg: typeof header?.alg === 'string' ? header.alg : undefined,
       exp: typeof payload?.exp === 'number' ? payload.exp : undefined,
       sub: typeof payload?.sub === 'string' ? payload.sub : undefined,
       iss: typeof payload?.iss === 'string' ? payload.iss : undefined,
       aud: typeof payload?.aud === 'string' ? payload.aud : undefined,
       role: typeof payload?.role === 'string' ? payload.role.trim() : undefined,
       email: typeof payload?.email === 'string' ? payload.email.trim().toLowerCase() : undefined,
-      emailVerified:
-        typeof payload?.email_verified === 'boolean'
-          ? payload.email_verified
-          : typeof payload?.email_verified === 'string'
-            ? payload.email_verified.toLowerCase() === 'true'
-            : undefined,
+      emailVerified: typeof payload?.email_verified === 'boolean' ? payload.email_verified : undefined,
     };
   } catch {
     return null;
   }
 }
 
-function parseJwtMetadataSafe(token: string): ParsedJwtClaims | null {
-  return inspectFirebaseIdTokenClaims(token);
-}
-
 export type AuthSyncStage =
   | 'supabase_auth'
-  | 'firebase_auth'
-  | 'jwt_claims'
-  | 'supabase_third_party_auth'
   | 'rpc_sync_user'
   | 'wallet_init';
 
 export const AUTH_SYNC_STAGE_LABELS: Record<AuthSyncStage, string> = {
   supabase_auth: 'مصادقة Supabase Auth',
-  firebase_auth: 'مصادقة Firebase Auth',
-  jwt_claims: 'التحقق من صلاحيات التوكن',
-  supabase_third_party_auth: 'مصادقة الجلسة في Supabase',
   rpc_sync_user: 'مزامنة المستخدم عبر دالة sync_verified_user_profile_atomic',
   wallet_init: 'التحقق من إنشاء محفظة المستخدم (user_wallets)',
 };
@@ -144,138 +122,6 @@ export class AuthSyncDiagnosticError extends Error {
     this.code = cleanCode;
     this.technicalReason = cleanReason || cleanMsg;
   }
-}
-
-export class MissingAuthenticatedRoleClaimError extends AuthSyncDiagnosticError {
-  public readonly observedRole?: string;
-
-  constructor(observedRole?: string) {
-    const roleDesc = observedRole ? `"${sanitizeDiagnosticText(observedRole)}"` : 'غير موجود';
-    super({
-      stage: 'jwt_claims',
-      code: 'MISSING_AUTHENTICATED_ROLE_CLAIM',
-      userMessage:
-        `رمز مصادقة Firebase ID Token لا يحتوي على الصلاحية المطلوبة ("role": "authenticated")؛ القيمة الحالية: ${roleDesc}. ` +
-        'تم إيقاف المزامنة لأن Supabase سيعامل الطلب كـ anon ويرفض الوصول لجدول المستخدمين. ' +
-        'تأكد من نشر دالة ensureAuthenticatedRole (v2 Callable) على مشروع testhub-50e79 ثم أعد تسجيل الدخول.',
-      technicalReason: `Expected JWT claim role="authenticated", received ${roleDesc}`,
-    });
-    this.name = 'MissingAuthenticatedRoleClaimError';
-    this.observedRole = observedRole;
-  }
-}
-
-export class EnsureAuthenticatedRoleCallError extends AuthSyncDiagnosticError {
-  constructor(rawCode?: string, rawReason?: string) {
-    const code = (rawCode || 'ENSURE_ROLE_FUNCTION_FAILED').trim();
-    const reason = sanitizeDiagnosticText(rawReason || '');
-    const lower = `${code} ${reason}`.toLowerCase();
-    const hint =
-      lower.includes('not-found') || lower.includes('404') || lower.includes('cors')
-        ? 'تأكد من نشر دالة ensureAuthenticatedRole (Firebase Functions v2) على مشروع testhub-50e79.'
-        : 'تعذر إتمام تعيين مطالبة role: "authenticated" عبر الخادم؛ تحقق من الاتصال وأعد المحاولة.';
-    super({
-      stage: 'jwt_claims',
-      code,
-      userMessage: `فشل استدعاء دالة ensureAuthenticatedRole لتجهيز صلاحية التوكن. ${hint}`,
-      technicalReason: reason || code,
-    });
-    this.name = 'EnsureAuthenticatedRoleCallError';
-  }
-}
-
-export const DEFAULT_CLAIM_RETRY_DELAYS_MS = [0, 700, 1400, 2200] as const;
-
-export interface TokenRoleVerificationUserLike {
-  uid: string;
-  getIdToken: (forceRefresh?: boolean) => Promise<string>;
-  getIdTokenResult?: (forceRefresh?: boolean) => Promise<{ claims?: Record<string, unknown> }>;
-}
-
-/**
- * Forces Firebase ID token refresh and verifies that the minted JWT carries
- * `role: "authenticated"` before any Supabase request is attempted.
- * Retries cleanly with bounded backoff to handle async onCreate claim propagation.
- */
-export async function verifyFirebaseTokenHasAuthenticatedRole(
-  fbUser: TokenRoleVerificationUserLike,
-  options?: {
-    retryDelaysMs?: readonly number[];
-    expectedProjectId?: string;
-    reloadUser?: () => Promise<void>;
-  }
-): Promise<{ token: string; claims: ParsedJwtClaims }> {
-  const delays =
-    options?.retryDelaysMs && options.retryDelaysMs.length > 0
-      ? options.retryDelaysMs
-      : DEFAULT_CLAIM_RETRY_DELAYS_MS;
-  const expectedProjectId = (options?.expectedProjectId || 'testhub-50e79').trim();
-
-  let lastClaims: ParsedJwtClaims | null = null;
-  let lastRole: string | undefined = undefined;
-
-  for (let attempt = 0; attempt < delays.length; attempt++) {
-    const waitMs = Math.max(0, delays[attempt] ?? 0);
-    if (attempt > 0 && waitMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
-      if (options?.reloadUser) {
-        await options.reloadUser().catch(() => {});
-      }
-    }
-
-    const token = await fbUser.getIdToken(true);
-    if (!token) {
-      throw new AuthSyncDiagnosticError({
-        stage: 'jwt_claims',
-        code: 'EMPTY_FIREBASE_ID_TOKEN',
-        userMessage: 'تعذر الحصول على رمز مصادقة Firebase ID Token من الجلسة الحالية.',
-      });
-    }
-
-    const claims = inspectFirebaseIdTokenClaims(token);
-    if (!claims) {
-      throw new AuthSyncDiagnosticError({
-        stage: 'jwt_claims',
-        code: 'INVALID_FIREBASE_JWT_FORMAT',
-        userMessage:
-          'صيغة Firebase ID Token غير صالحة ولا يمكن التحقق من بيانات الصلاحية (Custom Claims).',
-      });
-    }
-
-    if (!claims.sub || !fbUser.uid || claims.sub !== fbUser.uid) {
-      throw new AuthSyncDiagnosticError({
-        stage: 'jwt_claims',
-        code: 'TOKEN_UID_MISMATCH',
-        userMessage: 'معرّف المستخدم داخل Firebase ID Token غير موجود أو لا يطابق الجلسة النشطة.',
-      });
-    }
-
-    if (expectedProjectId && (!claims.aud || claims.aud !== expectedProjectId)) {
-      throw new AuthSyncDiagnosticError({
-        stage: 'jwt_claims',
-        code: 'TOKEN_PROJECT_MISMATCH',
-        userMessage: `رمز المصادقة صادر لمشروع Firebase (${claims.aud || 'غير محدد'}) بدلاً من المشروع المطلوب (${expectedProjectId}).`,
-      });
-    }
-
-    const resolvedRole = claims.role;
-    lastClaims = { ...claims, role: resolvedRole };
-    lastRole = resolvedRole;
-
-    if (resolvedRole === 'authenticated') {
-      return { token, claims: lastClaims };
-    }
-  }
-
-  throw new MissingAuthenticatedRoleClaimError(lastRole ?? lastClaims?.role);
-}
-
-export async function getValidatedFirebaseIdToken(_forceRefresh = false): Promise<string | null> {
-  return getSupabaseAccessToken(_forceRefresh);
-}
-
-export async function refreshFirebaseIdTokenForSupabase(): Promise<string> {
-  return refreshSupabaseSessionToken();
 }
 
 const JWT_REJECTION_PATTERN =
@@ -711,12 +557,12 @@ export function classifyCreateCardError(
   }
 
   if (
-    lower.includes('firebase authentication required') ||
+    lower.includes('supabase authentication required') ||
     lower.includes('authentication required') ||
     lower.includes('supabase auth session')
   ) {
     return build(
-      'firebase_auth_required',
+      'auth_required',
       'يرجى تسجيل الدخول بحساب مفعّل للمتابعة.',
       'تأكد من تسجيل الدخول بحساب مفعّل بالبريد الإلكتروني ثم أعد المحاولة.',
       'AUTH_REQUIRED'
