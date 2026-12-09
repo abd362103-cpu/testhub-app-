@@ -20,7 +20,7 @@ const supabaseAuthMocks = vi.hoisted(() => {
 });
 
 const supabaseDataMocks = vi.hoisted(() => ({
-  syncFirebaseUser: vi.fn(),
+  syncSupabaseUser: vi.fn(),
   getUserProfile: vi.fn(),
   updateUserProfile: vi.fn(),
   fetchAllUsers: vi.fn(),
@@ -145,7 +145,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
 
     expect(res).toEqual({ status: 'verification_required', email: 'newdev@example.com' });
     expect(supabaseAuthMocks.signOut).toHaveBeenCalledWith({ scope: 'local' });
-    expect(supabaseDataMocks.syncFirebaseUser).not.toHaveBeenCalled();
+    expect(supabaseDataMocks.syncSupabaseUser).not.toHaveBeenCalled();
     expect(getCurrentAuthUid()).toBeNull();
 
     // Duplicate email with empty identities array (Confirm Email anti-enumeration behavior)
@@ -199,13 +199,13 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
       data: { session: { access_token: makeJwt({ sub: verifiedUser.id, role: 'authenticated' }), user: verifiedUser } },
       error: null,
     });
-    supabaseDataMocks.syncFirebaseUser.mockResolvedValueOnce(account);
+    supabaseDataMocks.syncSupabaseUser.mockResolvedValueOnce(account);
 
     const alreadyRes = await supabaseAuthService.resendVerificationEmail({
       email: 'confirmed@example.com',
     });
     expect(alreadyRes).toEqual({ status: 'already_verified', user: account });
-    expect(supabaseDataMocks.syncFirebaseUser).toHaveBeenCalledTimes(1);
+    expect(supabaseDataMocks.syncSupabaseUser).toHaveBeenCalledTimes(1);
   });
 
   it('blocks unconfirmed email login, syncs confirmed login, and preserves session on IdentityConflictError', async () => {
@@ -222,7 +222,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
       status: 'verification_required',
       email: 'pending@example.com',
     });
-    expect(supabaseDataMocks.syncFirebaseUser).not.toHaveBeenCalled();
+    expect(supabaseDataMocks.syncSupabaseUser).not.toHaveBeenCalled();
 
     // Confirmed login triggering IdentityConflictError MUST keep session alive for link-identity
     const conflictUid = '44444444-4444-4444-8444-444444444444';
@@ -241,7 +241,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
       data: { user: conflictSession.user, session: conflictSession },
       error: null,
     });
-    supabaseDataMocks.syncFirebaseUser.mockRejectedValueOnce(
+    supabaseDataMocks.syncSupabaseUser.mockRejectedValueOnce(
       new IdentityConflictError('IDENTITY_EMAIL_CONFLICT', 'Email belongs to existing UID')
     );
 
@@ -302,7 +302,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
     // Valid Google OAuth user metadata extraction
     const googleUid = '77777777-7777-4777-8777-777777777777';
     const googleAcc = makeAccount(googleUid, 'googleuser@example.com', 'Google Dev');
-    supabaseDataMocks.syncFirebaseUser.mockResolvedValueOnce(googleAcc);
+    supabaseDataMocks.syncSupabaseUser.mockResolvedValueOnce(googleAcc);
 
     const synced = await syncVerifiedSupabaseUserToAccountsStore({
       id: googleUid,
@@ -319,7 +319,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
     } as any);
 
     expect(synced).toEqual(googleAcc);
-    expect(supabaseDataMocks.syncFirebaseUser).toHaveBeenCalledWith(
+    expect(supabaseDataMocks.syncSupabaseUser).toHaveBeenCalledWith(
       expect.objectContaining({
         id: googleUid,
         email: 'googleuser@example.com',
