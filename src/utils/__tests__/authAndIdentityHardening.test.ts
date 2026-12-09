@@ -507,7 +507,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     expect(sql024).not.toMatch(/UPDATE\s+public\.users\s+SET\s+id\b/i);
   });
 
-  it('verifies migration 025 and unified rebuild runner cleanly retire legacy groups while protecting abd362103@gmail.com', () => {
+  it('verifies migration 025 remains historical and destructive legacy rebuild tooling is absent', () => {
     const m025Path = path.resolve(
       process.cwd(),
       'supabase/migrations/20261206000025_testhub_clean_individual_rebuild.sql'
@@ -567,30 +567,10 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       process.cwd(),
       'supabase/manual_maintenance/execute_clean_rebuild.ts'
     );
-    const runnerTs = fs.readFileSync(runnerPath, 'utf8');
-    expect(runnerTs).toContain("const KEEP_ADMIN_EMAIL = 'abd362103@gmail.com';");
-    expect(runnerTs).toContain('ADMIN_IDENTITY_CONFLICT_ABORT');
-    expect(runnerTs).toContain('FIREBASE_ADMIN_CONFLICT_ABORT');
-    expect(runnerTs).toContain('FIREBASE_BATCH_DELETE_PARTIAL_ERROR');
-    expect(runnerTs).toContain('FIREBASE_POST_DELETE_VERIFICATION_ABORT');
-    expect(runnerTs).toContain('createAndVerifyPrePurgeBackup');
-    expect(runnerTs).toContain('--backup-only');
-    expect(runnerTs).toContain('--firebase-and-storage-only');
-    expect(runnerTs).toContain('--db-purge-only');
-    expect(runnerTs).toContain('STORAGE_POST_DELETE_VERIFICATION_ABORT');
-    expect(runnerTs).toContain('STORAGE_LEGACY_BUCKET_DELETE_ABORT');
-    expect(runnerTs).toContain('includeEmptyPlaceholders');
-    expect(runnerTs).toContain('supabase.storage.from(bucket).remove');
-    expect(runnerTs).toContain("supabase.rpc(\n      'admin_purge_legacy_trial_data_for_clean_rebuild'");
-
-    const imageServiceTs = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/services/imageService.ts'),
-      'utf8'
-    );
-    expect(imageServiceTs).not.toContain('uploadStrictPrivateGroupImage');
-    expect(imageServiceTs).not.toContain('uploadGroupFrameTemplateImage');
-    expect(imageServiceTs).not.toContain('group-proofs');
-    expect(imageServiceTs).not.toContain('chat-uploads');
+    expect(fs.existsSync(runnerPath)).toBe(false);
+    expect(
+      fs.existsSync(path.resolve(process.cwd(), '.github/workflows/testhub-clean-rebuild.yml'))
+    ).toBe(false);
   });
 
   it('verifies migration 027 enables safe verified-JWT auto-bridging while blocking conflicts and never mutating public.users.id', () => {
