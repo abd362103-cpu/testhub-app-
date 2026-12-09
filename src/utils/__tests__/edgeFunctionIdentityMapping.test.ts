@@ -18,7 +18,7 @@ describe('Native Supabase Edge Function & Storage/Client Security Invariants', (
     expect(edgeFn).not.toContain('user_identity_mappings');
     expect(edgeFn).not.toContain('firebase_uid');
     expect(edgeFn).toContain('authUser.is_anonymous');
-    expect(edgeFn).toContain('Boolean(authUser.email_confirmed_at)');
+    expect(edgeFn).toContain('Boolean(authUser?.email_confirmed_at)');
     expect(edgeFn).toContain('.eq("id", rawUid)');
     expect(edgeFn).not.toContain('"Access-Control-Allow-Origin": "*"');
     expect(edgeFn).toContain('ALLOWED_ORIGINS');
