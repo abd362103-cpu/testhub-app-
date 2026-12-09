@@ -22,7 +22,7 @@ import type { UserAccount } from '../../types';
 
 function makeBaseAccount(overrides?: Partial<UserAccount>): UserAccount {
   return {
-    id: 'fb_uid_123',
+    id: 'supabase_uid_123',
     email: 'dev@example.com',
     name: 'Test Developer',
     avatarUrl: 'https://cdn.example.com/avatar.webp',
@@ -36,6 +36,13 @@ function makeBaseAccount(overrides?: Partial<UserAccount>): UserAccount {
 }
 
 describe('UID-First Identity Sync & Card Publish Hardening', () => {
+  it('never remaps a native Supabase Auth UID to a different profile ID', () => {
+    clearResolvedSessionIdentity();
+    setResolvedSessionIdentity('auth-user-uid', 'legacy-profile-id');
+    expect(getEffectiveSessionUserId('auth-user-uid')).toBe('auth-user-uid');
+    clearResolvedSessionIdentity();
+  });
+
   it('syncs verified user via unified sync_verified_user_profile_atomic RPC and preserves admin privileges', async () => {
     const calledWith: Array<{ name: string | null; avatarUrl: string | null }> = [];
     const deps: SyncUserIdentityDeps = {
@@ -43,7 +50,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
         calledWith.push(params);
         return {
           data: {
-            id: 'fb_uid_admin',
+            id: 'supabase_uid_admin',
             email: 'admin@example.com',
             name: 'Admin User',
             avatar_url: 'https://cdn.example.com/custom-admin.webp',
@@ -77,15 +84,15 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     const synced = await resolveAndSyncUserIdentity(
       deps,
       makeBaseAccount({
-        id: 'fb_uid_admin',
+        id: 'supabase_uid_admin',
         email: 'admin@example.com',
         isAdmin: false,
       }),
-      { fbDisplayName: 'Admin User', fbEmail: 'ADMIN@example.com' }
+      { authDisplayName: 'Admin User', authEmail: 'ADMIN@example.com' }
     );
 
     expect(calledWith).toHaveLength(1);
-    expect(synced.id).toBe('fb_uid_admin');
+    expect(synced.id).toBe('supabase_uid_admin');
     expect(synced.email).toBe('admin@example.com');
     expect(synced.isAdmin).toBe(true);
     expect(synced.staffRole).toBe('supervisor');
@@ -112,7 +119,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       resolveAndSyncUserIdentity(
         deps,
         makeBaseAccount({ email: 'developer@testhub.local' }),
-        { fbEmail: 'developer@testhub.local' }
+        { authEmail: 'developer@testhub.local' }
       )
     ).rejects.toThrow('بريد إلكتروني صالح');
 
@@ -138,8 +145,8 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     await expect(
       resolveAndSyncUserIdentity(
         deps,
-        makeBaseAccount({ id: 'new_fb_uid', email: 'conflict@example.com' }),
-        { fbEmail: 'conflict@example.com' }
+        makeBaseAccount({ id: 'new_supabase_uid', email: 'conflict@example.com' }),
+        { authEmail: 'conflict@example.com' }
       )
     ).rejects.toBeInstanceOf(IdentityConflictError);
   });
@@ -190,7 +197,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       resolveAndSyncUserIdentity(
         makeRpcFailDeps({ code: 'PGRST202', message: 'Could not find the function sync_verified_user_profile_atomic' }),
         makeBaseAccount({ id: 'uid_no_fallback_1', email: 'nofallback@example.com' }),
-        { fbEmail: 'nofallback@example.com' }
+        { authEmail: 'nofallback@example.com' }
       )
     ).rejects.toMatchObject({
       name: 'AuthSyncDiagnosticError',
@@ -203,7 +210,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       resolveAndSyncUserIdentity(
         makeRpcFailDeps({ code: '42501', message: 'AUTH_ROLE_NOT_AUTHENTICATED: missing role claim' }),
         makeBaseAccount({ id: 'uid_no_fallback_2', email: 'anonrole@example.com' }),
-        { fbEmail: 'anonrole@example.com' }
+        { authEmail: 'anonrole@example.com' }
       )
     ).rejects.toMatchObject({
       name: 'AuthSyncDiagnosticError',
@@ -216,7 +223,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       resolveAndSyncUserIdentity(
         makeRpcFailDeps({ code: 'PGRST301', message: 'JWSError: No suitable key' }),
         makeBaseAccount({ id: 'uid_no_fallback_3', email: 'tpa@example.com' }),
-        { fbEmail: 'tpa@example.com' }
+        { authEmail: 'tpa@example.com' }
       )
     ).rejects.toMatchObject({
       name: 'AuthSyncDiagnosticError',
@@ -272,7 +279,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
           insertUser: vi.fn(),
         },
         makeBaseAccount({ id: uid, email: 'multi@example.com' }),
-        { fbEmail: 'multi@example.com' }
+        { authEmail: 'multi@example.com' }
       ).finally(() => inFlight.delete(uid));
       inFlight.set(uid, p);
       return p;
@@ -695,7 +702,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
           verifyWalletInitialized: async () => false,
         },
         makeBaseAccount({ id: 'uid_wallet_check_1', email: 'wallet@example.com' }),
-        { fbEmail: 'wallet@example.com' }
+        { authEmail: 'wallet@example.com' }
       )
     ).rejects.toMatchObject({
       name: 'AuthSyncDiagnosticError',
@@ -709,7 +716,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
         verifyWalletInitialized: async (uid) => uid === 'uid_wallet_check_1',
       },
       makeBaseAccount({ id: 'uid_wallet_check_1', email: 'wallet@example.com' }),
-      { fbEmail: 'wallet@example.com' }
+      { authEmail: 'wallet@example.com' }
     );
     expect(okUser.id).toBe('uid_wallet_check_1');
   });
