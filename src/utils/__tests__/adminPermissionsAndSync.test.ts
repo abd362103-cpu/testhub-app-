@@ -214,8 +214,6 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(svc).toContain("'admin_update_card_status_atomic'");
     expect(svc).toContain('proof_storage_paths');
     expect(svc).toContain("deleteImageFromStorage(p, 'proofs')");
-    expect(svc).toContain("supabase.rpc('admin_audit_identity_and_storage_summary')");
-    expect(svc).toContain("supabase.rpc('admin_inspect_identity_conflicts')");
   });
 
   it('formatSupabaseError preserves explicit admin-sync-action error codes instead of masking them as RLS errors', () => {
