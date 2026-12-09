@@ -339,7 +339,7 @@ describe('Individual Star System & Security Suite', () => {
       getCurrentUid: () => 'owner_uid_2',
       refreshToken: async () => {
         tokenRetryRefreshCount += 1;
-        return 'new-firebase-jwt';
+        return 'new-supabase-jwt';
       },
       createSignedUrl: async (bucket, path) => {
         tokenRetrySignCount += 1;
