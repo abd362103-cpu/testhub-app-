@@ -460,5 +460,5 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
     expect(workflow).toContain('Deploy admin-sync-action only (no SQL changes)');
     expect(workflow).not.toMatch(/psql .*supabase\/migrations/i);
     expect(workflow).not.toContain('20261210000034');
-  });;
+  });
 });
