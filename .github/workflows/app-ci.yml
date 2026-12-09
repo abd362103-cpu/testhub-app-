@@ -1,0 +1,45 @@
+name: TestHub App CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [fix/native-supabase-auth-cleanup]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testhub-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: TypeScript, tests, and production build
+    runs-on: ubuntu-latest
+    env:
+      VITE_SUPABASE_URL: https://test-project.supabase.co
+      VITE_SUPABASE_ANON_KEY: test-publishable-key
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: TypeScript validation
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
