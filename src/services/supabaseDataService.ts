@@ -1096,20 +1096,6 @@ export class SupabaseDataService {
       authEmail?: string;
     }
   ): Promise<UserAccount> {
-    return this.syncSupabaseUser(account, hints);
-  }
-
-  public async syncSupabaseUser(
-    account: UserAccount,
-    hints?: {
-      defaultAvatar?: string;
-      overrideName?: string;
-      overrideAvatar?: string;
-      authDisplayName?: string;
-      authPhotoUrl?: string;
-      authEmail?: string;
-    }
-  ): Promise<UserAccount> {
     this.assertAuthenticatedSession('مزامنة بيانات الحساب');
 
     const existingPromise = this.inFlightUserSyncs.get(account.id);
