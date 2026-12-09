@@ -224,7 +224,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
     });
     expect(supabaseDataMocks.syncSupabaseUser).not.toHaveBeenCalled();
 
-    // Confirmed login triggering IdentityConflictError MUST keep session alive for link-identity
+    // AuthService surfaces IdentityConflictError; AppContext is responsible for clearing the rejected session
     const conflictUid = '44444444-4444-4444-8444-444444444444';
     const conflictSession = {
       access_token: makeJwt({ sub: conflictUid, role: 'authenticated', email: 'abd362103@gmail.com' }),
@@ -328,9 +328,9 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
         isEmailVerified: true,
       }),
       expect.objectContaining({
-        fbDisplayName: 'Google Dev',
-        fbPhotoUrl: 'https://lh3.googleusercontent.com/a/photo.jpg',
-        fbEmail: 'googleuser@example.com',
+        authDisplayName: 'Google Dev',
+        authPhotoUrl: 'https://lh3.googleusercontent.com/a/photo.jpg',
+        authEmail: 'googleuser@example.com',
       })
     );
   });
