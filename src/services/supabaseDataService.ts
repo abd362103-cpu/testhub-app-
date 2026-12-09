@@ -507,7 +507,7 @@ export interface SyncUserIdentityDeps {
   verifyWalletInitialized?: (resolvedUserId: string) => Promise<boolean>;
 }
 
-const THIRD_PARTY_AUTH_SYNC_REGEX =
+const SUPABASE_JWT_REJECTION_REGEX =
   /pgrst301|pgrst302|jwserror|jwsinvalidsignature|no suitable key|wrong key type|header parameter value not allowed|"alg" \(algorithm\)|alg.*not allowed|could not verify jwt|jwks|invalid jwt|invalidjwt/i;
 
 export async function resolveAndSyncUserIdentity(
@@ -623,7 +623,7 @@ export async function resolveAndSyncUserIdentity(
   if (THIRD_PARTY_AUTH_SYNC_REGEX.test(combinedLower)) {
     throw new AuthSyncDiagnosticError({
       stage: 'supabase_auth',
-      code: errCode || 'SUPABASE_THIRD_PARTY_AUTH_ERROR',
+      code: errCode || 'SUPABASE_AUTH_TOKEN_REJECTED',
       userMessage:
         'رفض خادم Supabase رمز مصادقة Supabase غير صالح. تحقق من صلاحية الجلسة ثم أعد تسجيل الدخول.',
       technicalReason: rawMsg || errCode || 'JWT rejected by Supabase Third-Party Auth',
