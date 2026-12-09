@@ -434,17 +434,17 @@ describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Con
     const adminModal = readProjectFile('src/components/modals/AdminDashboardModal.tsx');
     const svc = readProjectFile('src/services/supabaseDataService.ts');
     const adminEdgeFn = readProjectFile('supabase/functions/admin-sync-action/index.ts');
-    const linkEdgeFn = readProjectFile('supabase/functions/link-identity/index.ts');
+    const linkEdgeFnPath = path.resolve(ROOT, 'supabase/functions/link-identity/index.ts');
 
     expect(adminModal).toContain('{card.joinedTestersCount} مختبر ({card.completedTestersCount} مكتمل)');
     expect(adminModal).not.toContain('requiredTestersCount');
     expect(svc).not.toContain('row.required_testers_count ?? 14');
     expect(adminEdgeFn).not.toContain('group_members');
     expect(adminEdgeFn).not.toContain('test_groups');
-    expect(linkEdgeFn).not.toContain('group_members');
+    expect(fs.existsSync(linkEdgeFnPath)).toBe(false);
   });
 
-  it('16. Confirms Migration 032 avoids reckless DROP CASCADE, preserves RLS helpers, protects abd362103@gmail.com, and is wired in CI workflow', () => {
+  it('16. Confirms Migration 032 avoids reckless DROP CASCADE, preserves RLS helpers, protects abd362103@gmail.com, and is not replayed by the Edge Function workflow', () => {
     const sql032 = readProjectFile(
       'supabase/migrations/20261208000032_testhub_identity_storage_rls_and_star_sweep.sql'
     );
@@ -460,11 +460,8 @@ describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Con
     expect(sql032).toContain("WHERE lower(trim(email)) = 'abd362103@gmail.com'");
     expect(sql032).toContain("NOTIFY pgrst, 'reload schema';");
 
-    expect(workflow).toContain(
-      'supabase/migrations/20261208000032_testhub_identity_storage_rls_and_star_sweep.sql'
-    );
-    expect(workflow).toContain(
-      'psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000032_testhub_identity_storage_rls_and_star_sweep.sql'
-    );
+    expect(workflow).toContain('No Database Migrations');
+    expect(workflow).not.toContain('20261208000032_testhub_identity_storage_rls_and_star_sweep.sql');
+    expect(workflow).not.toContain('psql -f');
   });
 });
