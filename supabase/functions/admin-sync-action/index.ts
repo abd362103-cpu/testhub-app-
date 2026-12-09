@@ -294,35 +294,6 @@ async function resolveCallerUser(authUser: VerifiedAuthUser): Promise<{
   };
 }
 
-  // 2. Direct match on public.users.id = rawUid (NEVER fall back to unmapped email lookup!)
-  const { data: directUser } = await supabaseAdmin
-    .from("users")
-    .select(selectCols)
-    .eq("id", rawUid)
-    .maybeSingle();
-
-  if (directUser) {
-    const rowEmail = String(directUser.email || "").trim().toLowerCase();
-    if (rowEmail && rowEmail !== tokenEmail) {
-      return {
-        user: null,
-        resolvedCallerId: String(directUser.id),
-        errorCode: "CALLER_EMAIL_MISMATCH",
-        errorMessage: "CALLER_EMAIL_MISMATCH: البريد الإلكتروني للجلسة لا يطابق سجل المستخدم.",
-      };
-    }
-    return { user: directUser as CallerUserRow, resolvedCallerId: String(directUser.id) };
-  }
-
-  return {
-    user: null,
-    resolvedCallerId: rawUid,
-    errorCode: "CALLER_NOT_FOUND",
-    errorMessage:
-      `CALLER_NOT_FOUND: لم يتم العثور على سجل الحساب المنفذ (${rawUid}) في public.users أو user_identity_mappings.`,
-  };
-}
-
 serve(async (req) => {
   const { headers: corsHeaders, originAllowed } = buildCorsHeaders(req);
 
