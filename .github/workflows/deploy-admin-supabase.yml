@@ -11,6 +11,7 @@ on:
       - "supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql"
       - "supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql"
       - "supabase/migrations/20261208000032_testhub_identity_storage_rls_and_star_sweep.sql"
+      - "supabase/migrations/20261209000033_testhub_google_auth_wallet_and_role_sync.sql"
       - "supabase/functions/admin-sync-action/**"
 
 jobs:
@@ -37,18 +38,20 @@ jobs:
           sudo apt-get update -y
           sudo apt-get install -y postgresql-client
 
-      - name: Apply Admin & Star System SQL Migrations (028, 029, 030, 031 & 032)
+      - name: Apply Admin & Star System SQL Migrations (028, 029, 030, 031, 032 & 033)
         run: |
           test -f supabase/migrations/20261207000028_testhub_admin_full_sync_and_audit.sql
           test -f supabase/migrations/20261207000029_testhub_admin_delete_rls_storage_fix.sql
           test -f supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql
           test -f supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql
           test -f supabase/migrations/20261208000032_testhub_identity_storage_rls_and_star_sweep.sql
+          test -f supabase/migrations/20261209000033_testhub_google_auth_wallet_and_role_sync.sql
           psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261207000028_testhub_admin_full_sync_and_audit.sql
           psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261207000029_testhub_admin_delete_rls_storage_fix.sql
           psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql
           psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql
           psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000032_testhub_identity_storage_rls_and_star_sweep.sql
+          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261209000033_testhub_google_auth_wallet_and_role_sync.sql
 
       - name: Setup Supabase CLI
         uses: supabase/setup-cli@v1

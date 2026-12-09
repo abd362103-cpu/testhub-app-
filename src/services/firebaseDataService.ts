@@ -10,9 +10,16 @@ import {
   sendPasswordResetEmail,
   updateProfile,
   reload,
+  firebaseProjectId,
   type FirebaseUser,
 } from './firebase';
-import { isSupabaseConfigured } from './supabase';
+import {
+  AuthSyncDiagnosticError,
+  DEFAULT_CLAIM_RETRY_DELAYS_MS,
+  MissingAuthenticatedRoleClaimError,
+  isSupabaseConfigured,
+  verifyFirebaseTokenHasAuthenticatedRole,
+} from './supabase';
 import { supabaseData } from './supabaseDataService';
 import { compressAndUploadImage, isValidPersistedImageUrl } from './imageService';
 import { UserAccount } from '../types';
@@ -70,7 +77,8 @@ export async function syncVerifiedUserToAccountsStore(
   fbUser: FirebaseUser,
   defaultAvatar: string = FALLBACK_AVATAR,
   overrideName?: string,
-  overrideAvatar?: string
+  overrideAvatar?: string,
+  options?: { claimRetryDelaysMs?: readonly number[] }
 ): Promise<UserAccount> {
   if (!isSupabaseConfigured) {
     throw new Error(
@@ -78,8 +86,13 @@ export async function syncVerifiedUserToAccountsStore(
     );
   }
 
-  // Ensure a valid Firebase ID Token is minted before querying RLS-protected public.users
-  await fbUser.getIdToken();
+  // Enforce a verified Firebase ID Token carrying Custom Claim role="authenticated"
+  // BEFORE any request is sent to Supabase public.users or sync_verified_user_profile_atomic.
+  await verifyFirebaseTokenHasAuthenticatedRole(fbUser, {
+    expectedProjectId: firebaseProjectId || 'testhub-50e79',
+    retryDelaysMs: options?.claimRetryDelaysMs ?? [0],
+    reloadUser: () => reload(fbUser).catch(() => {}),
+  });
 
   const safeFbAvatar = getSafeHttpAvatar(fbUser.photoURL || undefined);
   const safeOverrideAvatar = getSafeHttpAvatar(overrideAvatar);
@@ -200,6 +213,7 @@ export const firebaseAuthService = {
     email: string;
     password: string;
     defaultAvatar?: string;
+    claimRetryDelaysMs?: readonly number[];
   }): Promise<AuthOperationResult> {
     ensureOnline();
     const fbAuth = requireFirebaseAuth();
@@ -207,7 +221,6 @@ export const firebaseAuthService = {
     const userCredential = await signInWithEmailAndPassword(fbAuth, params.email, params.password);
 
     await reload(userCredential.user);
-    await userCredential.user.getIdToken(true);
 
     if (!userCredential.user.emailVerified) {
       const unverifiedEmail =
@@ -219,14 +232,33 @@ export const firebaseAuthService = {
       };
     }
 
-    const synced = await syncVerifiedUserToAccountsStore(userCredential.user, defaultAvatar);
-    return {
-      status: 'verified',
-      user: synced,
-    };
+    try {
+      const synced = await syncVerifiedUserToAccountsStore(
+        userCredential.user,
+        defaultAvatar,
+        undefined,
+        undefined,
+        { claimRetryDelaysMs: params.claimRetryDelaysMs ?? DEFAULT_CLAIM_RETRY_DELAYS_MS }
+      );
+      return {
+        status: 'verified',
+        user: synced,
+      };
+    } catch (err) {
+      if (
+        err instanceof MissingAuthenticatedRoleClaimError ||
+        (err instanceof AuthSyncDiagnosticError && err.stage === 'jwt_claims')
+      ) {
+        await signOut(fbAuth).catch(() => {});
+      }
+      throw err;
+    }
   },
 
-  async loginWithGoogle(params?: { defaultAvatar?: string }): Promise<AuthOperationResult> {
+  async loginWithGoogle(params?: {
+    defaultAvatar?: string;
+    claimRetryDelaysMs?: readonly number[];
+  }): Promise<AuthOperationResult> {
     ensureOnline();
     const fbAuth = requireFirebaseAuth();
     if (activeGoogleSignInPromise) {
@@ -238,7 +270,7 @@ export const firebaseAuthService = {
       try {
         const cred = await signInWithPopup(fbAuth, googleProvider);
 
-        let userObj = cred.user;
+        const userObj = cred.user;
         try {
           await reload(userObj);
         } catch {
@@ -250,13 +282,11 @@ export const firebaseAuthService = {
             (p) => p.providerId === 'google.com'
           );
           if (isGoogleProvider) {
-            // Google accounts are inherently verified by Google; force token refresh to propagate claims
+            // Google accounts are inherently verified by Google; refresh token/user state to reflect claim propagation
             await userObj.getIdToken(true);
             await reload(userObj).catch(() => {});
           }
         }
-
-        await userObj.getIdToken(true);
 
         if (!userObj.emailVerified) {
           const isGoogleProvider = userObj.providerData?.some(
@@ -277,11 +307,27 @@ export const firebaseAuthService = {
           }
         }
 
-        const synced = await syncVerifiedUserToAccountsStore(userObj, defaultAvatar);
-        return {
-          status: 'verified',
-          user: synced,
-        };
+        try {
+          const synced = await syncVerifiedUserToAccountsStore(
+            userObj,
+            defaultAvatar,
+            undefined,
+            undefined,
+            { claimRetryDelaysMs: params?.claimRetryDelaysMs ?? DEFAULT_CLAIM_RETRY_DELAYS_MS }
+          );
+          return {
+            status: 'verified',
+            user: synced,
+          };
+        } catch (syncErr) {
+          if (
+            syncErr instanceof MissingAuthenticatedRoleClaimError ||
+            (syncErr instanceof AuthSyncDiagnosticError && syncErr.stage === 'jwt_claims')
+          ) {
+            await signOut(fbAuth).catch(() => {});
+          }
+          throw syncErr;
+        }
       } catch (err: any) {
         const msg = String(err?.message || '');
         if (
@@ -305,6 +351,7 @@ export const firebaseAuthService = {
     email?: string;
     password?: string;
     defaultAvatar?: string;
+    claimRetryDelaysMs?: readonly number[];
   }): Promise<ResendVerificationResult> {
     ensureOnline();
     const fbAuth = requireFirebaseAuth();
@@ -322,9 +369,24 @@ export const firebaseAuthService = {
     await reload(targetUser);
 
     if (targetUser.emailVerified) {
-      await targetUser.getIdToken(true);
-      const synced = await syncVerifiedUserToAccountsStore(targetUser, defaultAvatar);
-      return { status: 'already_verified', user: synced };
+      try {
+        const synced = await syncVerifiedUserToAccountsStore(
+          targetUser,
+          defaultAvatar,
+          undefined,
+          undefined,
+          { claimRetryDelaysMs: params.claimRetryDelaysMs ?? DEFAULT_CLAIM_RETRY_DELAYS_MS }
+        );
+        return { status: 'already_verified', user: synced };
+      } catch (syncErr) {
+        if (
+          syncErr instanceof MissingAuthenticatedRoleClaimError ||
+          (syncErr instanceof AuthSyncDiagnosticError && syncErr.stage === 'jwt_claims')
+        ) {
+          await signOut(fbAuth).catch(() => {});
+        }
+        throw syncErr;
+      }
     }
 
     await sendEmailVerification(targetUser);

@@ -27,6 +27,7 @@ const supabaseDataMocks = vi.hoisted(() => ({
 vi.mock('../../services/firebase', () => ({
   auth: mockFbAuthState,
   isFirebaseConfigured: true,
+  firebaseProjectId: 'testhub-50e79',
   googleProvider: { providerId: 'google.com' },
   ...firebaseSdkMocks,
 }));
@@ -49,7 +50,38 @@ vi.mock('../../services/imageService', () => ({
 }));
 
 import { firebaseAuthService } from '../../services/firebaseDataService';
-import { IdentityConflictError } from '../../services/supabase';
+import {
+  AuthSyncDiagnosticError,
+  IdentityConflictError,
+  MissingAuthenticatedRoleClaimError,
+} from '../../services/supabase';
+
+function toBase64Url(obj: Record<string, unknown>): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let binary = '';
+  for (const b of bytes) {
+    binary += String.fromCharCode(b);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function makeMockJwt(claims: {
+  sub: string;
+  aud?: string;
+  email?: string;
+  email_verified?: boolean;
+  role?: string;
+  exp?: number;
+}): string {
+  const header = toBase64Url({ alg: 'RS256', typ: 'JWT' });
+  const payload = toBase64Url({
+    aud: 'testhub-50e79',
+    iss: 'https://securetoken.google.com/testhub-50e79',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    ...claims,
+  });
+  return `${header}.${payload}.mock_signature`;
+}
 
 function makeSyncedAccount(overrides?: Partial<UserAccount>): UserAccount {
   return {
@@ -77,7 +109,14 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
       uid: 'uid_new_1',
       email: 'newdev@example.com',
       emailVerified: false,
-      getIdToken: vi.fn().mockResolvedValue('jwt_1'),
+      getIdToken: vi.fn().mockResolvedValue(
+        makeMockJwt({
+          sub: 'uid_new_1',
+          email: 'newdev@example.com',
+          email_verified: false,
+          role: 'authenticated',
+        })
+      ),
       providerData: [],
       metadata: { creationTime: '2026-12-05T00:00:00.000Z' },
     };
@@ -112,6 +151,7 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
     const unverifiedRes = await firebaseAuthService.loginWithEmail({
       email: 'pending@example.com',
       password: 'Password123!',
+      claimRetryDelaysMs: [0],
     });
     expect(unverifiedRes).toEqual({
       status: 'verification_required',
@@ -125,7 +165,14 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
       displayName: 'Verified User',
       photoURL: 'https://cdn.example.com/avatar.webp',
       emailVerified: true,
-      getIdToken: vi.fn().mockResolvedValue('jwt_verified'),
+      getIdToken: vi.fn().mockResolvedValue(
+        makeMockJwt({
+          sub: 'uid_verified_1',
+          email: 'user@example.com',
+          email_verified: true,
+          role: 'authenticated',
+        })
+      ),
       providerData: [],
       metadata: { creationTime: '2026-12-05T00:00:00.000Z' },
     };
@@ -136,6 +183,7 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
     const loginRes = await firebaseAuthService.loginWithEmail({
       email: 'user@example.com',
       password: 'Password123!',
+      claimRetryDelaysMs: [0],
     });
 
     expect(loginRes).toEqual({ status: 'verified', user: syncedAccount });
@@ -148,7 +196,14 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
       email: 'taken@example.com',
       displayName: 'Conflicting User',
       emailVerified: true,
-      getIdToken: vi.fn().mockResolvedValue('jwt_conflict'),
+      getIdToken: vi.fn().mockResolvedValue(
+        makeMockJwt({
+          sub: 'uid_new_conflict',
+          email: 'taken@example.com',
+          email_verified: true,
+          role: 'authenticated',
+        })
+      ),
       providerData: [],
       metadata: {},
     };
@@ -161,6 +216,7 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
       firebaseAuthService.loginWithEmail({
         email: 'taken@example.com',
         password: 'Password123!',
+        claimRetryDelaysMs: [0],
       })
     ).rejects.toBeInstanceOf(IdentityConflictError);
 
@@ -174,8 +230,15 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
       displayName: 'Google Dev',
       photoURL: 'https://lh3.googleusercontent.com/a/photo',
       emailVerified: true,
-      getIdToken: vi.fn().mockResolvedValue('jwt_google'),
-      providerData: [{ email: 'google@example.com' }],
+      getIdToken: vi.fn().mockResolvedValue(
+        makeMockJwt({
+          sub: 'uid_google_1',
+          email: 'google@example.com',
+          email_verified: true,
+          role: 'authenticated',
+        })
+      ),
+      providerData: [{ providerId: 'google.com', email: 'google@example.com' }],
       metadata: {},
     };
     firebaseSdkMocks.signInWithPopup.mockResolvedValueOnce({ user: googleUserOk });
@@ -186,7 +249,7 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
     });
     supabaseDataMocks.syncFirebaseUser.mockResolvedValueOnce(expectedGoogleAccount);
 
-    const okRes = await firebaseAuthService.loginWithGoogle();
+    const okRes = await firebaseAuthService.loginWithGoogle({ claimRetryDelaysMs: [0] });
     expect(okRes).toEqual({ status: 'verified', user: expectedGoogleAccount });
 
     // Conflict during Google login
@@ -195,8 +258,15 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
       email: 'existing@example.com',
       displayName: 'Another Google',
       emailVerified: true,
-      getIdToken: vi.fn().mockResolvedValue('jwt_google_2'),
-      providerData: [{ email: 'existing@example.com' }],
+      getIdToken: vi.fn().mockResolvedValue(
+        makeMockJwt({
+          sub: 'uid_google_conflict',
+          email: 'existing@example.com',
+          email_verified: true,
+          role: 'authenticated',
+        })
+      ),
+      providerData: [{ providerId: 'google.com', email: 'existing@example.com' }],
       metadata: {},
     };
     firebaseSdkMocks.signInWithPopup.mockResolvedValueOnce({ user: googleConflictUser });
@@ -204,10 +274,112 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
       new IdentityConflictError('existing@example.com')
     );
 
-    await expect(firebaseAuthService.loginWithGoogle()).rejects.toBeInstanceOf(
-      IdentityConflictError
-    );
+    await expect(
+      firebaseAuthService.loginWithGoogle({ claimRetryDelaysMs: [0] })
+    ).rejects.toBeInstanceOf(IdentityConflictError);
     expect(firebaseSdkMocks.signOut).not.toHaveBeenCalled();
+  });
+
+  it('retries forced Firebase token refresh on Google login until role: authenticated propagates', async () => {
+    const tokenWithoutRole = makeMockJwt({
+      sub: 'uid_google_retry',
+      email: 'retry@example.com',
+      email_verified: true,
+    });
+    const tokenWithRole = makeMockJwt({
+      sub: 'uid_google_retry',
+      email: 'retry@example.com',
+      email_verified: true,
+      role: 'authenticated',
+    });
+
+    const googleRetryUser = {
+      uid: 'uid_google_retry',
+      email: 'retry@example.com',
+      displayName: 'Retry Dev',
+      emailVerified: true,
+      getIdToken: vi
+        .fn()
+        .mockResolvedValueOnce(tokenWithoutRole)
+        .mockResolvedValueOnce(tokenWithRole),
+      providerData: [{ providerId: 'google.com', email: 'retry@example.com' }],
+      metadata: {},
+    };
+    firebaseSdkMocks.signInWithPopup.mockResolvedValueOnce({ user: googleRetryUser });
+    const syncedAccount = makeSyncedAccount({
+      id: 'uid_google_retry',
+      email: 'retry@example.com',
+      name: 'Retry Dev',
+    });
+    supabaseDataMocks.syncFirebaseUser.mockResolvedValueOnce(syncedAccount);
+
+    const res = await firebaseAuthService.loginWithGoogle({
+      claimRetryDelaysMs: [0, 5],
+    });
+    expect(res).toEqual({ status: 'verified', user: syncedAccount });
+    expect(googleRetryUser.getIdToken).toHaveBeenCalledTimes(2);
+    expect(googleRetryUser.getIdToken).toHaveBeenNthCalledWith(1, true);
+    expect(googleRetryUser.getIdToken).toHaveBeenNthCalledWith(2, true);
+    expect(firebaseSdkMocks.signOut).not.toHaveBeenCalled();
+  });
+
+  it('blocks Supabase user sync and signs out when Google Firebase ID token lacks role: authenticated', async () => {
+    const anonClaimJwt = makeMockJwt({
+      sub: 'uid_google_no_role',
+      email: 'norole@example.com',
+      email_verified: true,
+      role: 'anon',
+    });
+
+    const googleNoRoleUser = {
+      uid: 'uid_google_no_role',
+      email: 'norole@example.com',
+      displayName: 'Missing Claim User',
+      emailVerified: true,
+      getIdToken: vi.fn().mockResolvedValue(anonClaimJwt),
+      providerData: [{ providerId: 'google.com', email: 'norole@example.com' }],
+      metadata: {},
+    };
+    firebaseSdkMocks.signInWithPopup.mockResolvedValueOnce({ user: googleNoRoleUser });
+
+    await expect(
+      firebaseAuthService.loginWithGoogle({ claimRetryDelaysMs: [0, 1] })
+    ).rejects.toBeInstanceOf(MissingAuthenticatedRoleClaimError);
+
+    expect(supabaseDataMocks.syncFirebaseUser).not.toHaveBeenCalled();
+    expect(firebaseSdkMocks.signOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects ID token with mismatched Firebase project audience before touching Supabase', async () => {
+    const wrongProjectJwt = makeMockJwt({
+      sub: 'uid_wrong_proj',
+      aud: 'some-other-firebase-project',
+      email: 'wrong@example.com',
+      email_verified: true,
+      role: 'authenticated',
+    });
+
+    const wrongProjUser = {
+      uid: 'uid_wrong_proj',
+      email: 'wrong@example.com',
+      displayName: 'Wrong Project',
+      emailVerified: true,
+      getIdToken: vi.fn().mockResolvedValue(wrongProjectJwt),
+      providerData: [{ providerId: 'google.com', email: 'wrong@example.com' }],
+      metadata: {},
+    };
+    firebaseSdkMocks.signInWithPopup.mockResolvedValueOnce({ user: wrongProjUser });
+
+    await expect(
+      firebaseAuthService.loginWithGoogle({ claimRetryDelaysMs: [0] })
+    ).rejects.toMatchObject({
+      name: 'AuthSyncDiagnosticError',
+      stage: 'jwt_claims',
+      code: 'TOKEN_PROJECT_MISMATCH',
+    } satisfies Partial<AuthSyncDiagnosticError>);
+
+    expect(supabaseDataMocks.syncFirebaseUser).not.toHaveBeenCalled();
+    expect(firebaseSdkMocks.signOut).toHaveBeenCalledTimes(1);
   });
 
   it('handles resendVerificationEmail and password reset cleanly', async () => {
@@ -238,7 +410,14 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
       uid: 'uid_conflict_verify',
       email: 'taken@example.com',
       emailVerified: true,
-      getIdToken: vi.fn().mockResolvedValue('jwt_v'),
+      getIdToken: vi.fn().mockResolvedValue(
+        makeMockJwt({
+          sub: 'uid_conflict_verify',
+          email: 'taken@example.com',
+          email_verified: true,
+          role: 'authenticated',
+        })
+      ),
       providerData: [],
       metadata: {},
     };
@@ -250,6 +429,7 @@ describe('Firebase Auth End-to-End Flows & Conflict Sign-Out Guards', () => {
       firebaseAuthService.resendVerificationEmail({
         email: 'taken@example.com',
         password: 'Password123!',
+        claimRetryDelaysMs: [0],
       })
     ).rejects.toBeInstanceOf(IdentityConflictError);
     expect(firebaseSdkMocks.signOut).toHaveBeenCalledTimes(1);

@@ -8,15 +8,21 @@ import {
   type SyncUserIdentityDeps,
 } from '../../services/supabaseDataService';
 import {
+  AuthSyncDiagnosticError,
   CreateCardDiagnosticException,
   IdentityConflictError,
+  MissingAuthenticatedRoleClaimError,
   classifyCreateCardError,
   clearResolvedSessionIdentity,
   formatSupabaseError,
   getEffectiveSessionUserId,
+  inspectFirebaseIdTokenClaims,
   isIdentityConflictError,
   setResolvedSessionIdentity,
+  verifyFirebaseTokenHasAuthenticatedRole,
 } from '../../services/supabase';
+import { buildMergedAuthenticatedClaims } from '../../../functions/src/claims';
+import { backfillAuthenticatedRoleClaims } from '../../../scripts/backfill-firebase-role-claim';
 import type { UserAccount } from '../../types';
 
 function makeBaseAccount(overrides?: Partial<UserAccount>): UserAccount {
@@ -215,100 +221,63 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     expect(getEffectiveSessionUserId('caller_fb_uid')).toBe('caller_fb_uid');
   });
 
-  it('fallback path never spoofs UID or transfers ownership when email matches a different UID', async () => {
+  it('fails closed without direct public.users INSERT/UPDATE fallback when sync_verified_user_profile_atomic RPC errors', async () => {
+    const fetchSpy = vi.fn();
+    const findSpy = vi.fn();
     const updateSpy = vi.fn();
     const insertSpy = vi.fn();
-    const deps: SyncUserIdentityDeps = {
-      callSyncRpc: async () => ({
-        data: null,
-        error: { code: 'PGRST202', message: 'Could not find the function sync_verified_user_profile_atomic' },
-      }),
-      fetchUserById: async () => ({ data: null, error: null }),
-      findUserByEmail: async () => ({
-        id: 'legacy_uid_999',
-        email: 'taken@example.com',
-        name: 'Legacy Owner',
-        is_admin: true,
-        is_email_verified: true,
-      }),
+
+    const makeRpcFailDeps = (error: any): SyncUserIdentityDeps => ({
+      callSyncRpc: async () => ({ data: null, error }),
+      fetchUserById: fetchSpy,
+      findUserByEmail: findSpy,
       updateUserById: updateSpy,
       insertUser: insertSpy,
-    };
+    });
 
+    // Missing RPC / stale schema cache -> must NOT fall back to direct client table writes
     await expect(
       resolveAndSyncUserIdentity(
-        deps,
-        makeBaseAccount({ id: 'attacker_or_new_uid', email: 'taken@example.com' }),
-        { fbEmail: 'taken@example.com' }
+        makeRpcFailDeps({ code: 'PGRST202', message: 'Could not find the function sync_verified_user_profile_atomic' }),
+        makeBaseAccount({ id: 'uid_no_fallback_1', email: 'nofallback@example.com' }),
+        { fbEmail: 'nofallback@example.com' }
       )
-    ).rejects.toBeInstanceOf(IdentityConflictError);
+    ).rejects.toMatchObject({
+      name: 'AuthSyncDiagnosticError',
+      stage: 'rpc_sync_user',
+      code: 'PGRST202',
+    } satisfies Partial<AuthSyncDiagnosticError>);
 
+    // AUTH_ROLE_NOT_AUTHENTICATED -> fail closed with diagnostic stage & code
+    await expect(
+      resolveAndSyncUserIdentity(
+        makeRpcFailDeps({ code: '42501', message: 'AUTH_ROLE_NOT_AUTHENTICATED: missing role claim' }),
+        makeBaseAccount({ id: 'uid_no_fallback_2', email: 'anonrole@example.com' }),
+        { fbEmail: 'anonrole@example.com' }
+      )
+    ).rejects.toMatchObject({
+      name: 'AuthSyncDiagnosticError',
+      stage: 'rpc_sync_user',
+      code: '42501',
+    } satisfies Partial<AuthSyncDiagnosticError>);
+
+    // PGRST301 / Third-Party Auth rejection -> points to supabase_third_party_auth stage
+    await expect(
+      resolveAndSyncUserIdentity(
+        makeRpcFailDeps({ code: 'PGRST301', message: 'JWSError: No suitable key' }),
+        makeBaseAccount({ id: 'uid_no_fallback_3', email: 'tpa@example.com' }),
+        { fbEmail: 'tpa@example.com' }
+      )
+    ).rejects.toMatchObject({
+      name: 'AuthSyncDiagnosticError',
+      stage: 'supabase_third_party_auth',
+      code: 'PGRST301',
+    } satisfies Partial<AuthSyncDiagnosticError>);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(findSpy).not.toHaveBeenCalled();
     expect(updateSpy).not.toHaveBeenCalled();
     expect(insertSpy).not.toHaveBeenCalled();
-  });
-
-  it('fallback path handles concurrent 23505 races: succeeds on same-UID race, throws IdentityConflictError on idx_users_email_unique', async () => {
-    // Case A: idx_users_email_unique violation -> MUST throw IdentityConflictError
-    const emailDupDeps: SyncUserIdentityDeps = {
-      callSyncRpc: async () => ({ data: null, error: { code: '42883', message: 'function does not exist' } }),
-      fetchUserById: async () => ({ data: null, error: null }),
-      findUserByEmail: async () => null,
-      updateUserById: vi.fn(),
-      insertUser: async () => ({
-        data: null,
-        error: {
-          code: '23505',
-          message: 'duplicate key value violates unique constraint "idx_users_email_unique"',
-        },
-      }),
-    };
-
-    await expect(
-      resolveAndSyncUserIdentity(
-        emailDupDeps,
-        makeBaseAccount({ id: 'uid_race_1', email: 'race@example.com' }),
-        { fbEmail: 'race@example.com' }
-      )
-    ).rejects.toBeInstanceOf(IdentityConflictError);
-
-    // Case B: 23505 primary key race for the SAME UID -> resolves existing row cleanly
-    let fetchCount = 0;
-    const pkRaceDeps: SyncUserIdentityDeps = {
-      callSyncRpc: async () => ({ data: null, error: { code: 'PGRST202', message: 'missing' } }),
-      fetchUserById: async (uid) => {
-        fetchCount += 1;
-        if (fetchCount === 1) return { data: null, error: null };
-        return {
-          data: {
-            id: uid,
-            email: 'concurrent@example.com',
-            name: 'Concurrent User',
-            avatar_url: 'https://cdn.example.com/avatar.webp',
-            is_email_verified: true,
-            is_admin: false,
-            staff_role: 'user',
-          },
-          error: null,
-        };
-      },
-      findUserByEmail: async () => null,
-      updateUserById: vi.fn(),
-      insertUser: async () => ({
-        data: null,
-        error: {
-          code: '23505',
-          message: 'duplicate key value violates unique constraint "users_pkey"',
-        },
-      }),
-    };
-
-    const recovered = await resolveAndSyncUserIdentity(
-      pkRaceDeps,
-      makeBaseAccount({ id: 'uid_same_race', email: 'concurrent@example.com' }),
-      { fbEmail: 'concurrent@example.com' }
-    );
-    expect(recovered.id).toBe('uid_same_race');
-    expect(recovered.email).toBe('concurrent@example.com');
   });
 
   it('deduplicates concurrent sync requests cleanly and blocks client privilege escalation fields', async () => {
@@ -717,4 +686,232 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     const recoveryModalTriggers = appContextTs.match(/setAuthStep\('identity_recovery'\)/g) || [];
     expect(recoveryModalTriggers.length).toBeGreaterThanOrEqual(4);
   });
+
+  it('verifies Firebase JWT claim inspection, role=authenticated guard, and project/UID checks', async () => {
+    const b64Url = (obj: Record<string, unknown>) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(obj));
+      let bin = '';
+      for (const b of bytes) bin += String.fromCharCode(b);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    };
+    const mkJwt = (payload: Record<string, unknown>) =>
+      `${b64Url({ alg: 'RS256', typ: 'JWT' })}.${b64Url(payload)}.sig`;
+
+    const decoded = inspectFirebaseIdTokenClaims(
+      mkJwt({
+        sub: 'fb_uid_utf8',
+        aud: 'testhub-50e79',
+        role: 'authenticated',
+        email: 'DEV@Example.COM',
+        email_verified: true,
+        name: 'مطور تِست هب',
+      })
+    );
+    expect(decoded).toMatchObject({
+      headerAlg: 'RS256',
+      sub: 'fb_uid_utf8',
+      aud: 'testhub-50e79',
+      role: 'authenticated',
+      email: 'dev@example.com',
+      emailVerified: true,
+    });
+
+    // Rejects missing role claim after bounded retry
+    await expect(
+      verifyFirebaseTokenHasAuthenticatedRole(
+        {
+          uid: 'uid_missing_role',
+          getIdToken: vi.fn().mockResolvedValue(
+            mkJwt({ sub: 'uid_missing_role', aud: 'testhub-50e79', email_verified: true })
+          ),
+        },
+        { expectedProjectId: 'testhub-50e79', retryDelaysMs: [0, 1] }
+      )
+    ).rejects.toBeInstanceOf(MissingAuthenticatedRoleClaimError);
+
+    // Succeeds when role: authenticated is present
+    const verified = await verifyFirebaseTokenHasAuthenticatedRole(
+      {
+        uid: 'uid_ok',
+        getIdToken: vi.fn().mockResolvedValue(
+          mkJwt({
+            sub: 'uid_ok',
+            aud: 'testhub-50e79',
+            role: 'authenticated',
+            email_verified: true,
+          })
+        ),
+      },
+      { expectedProjectId: 'testhub-50e79', retryDelaysMs: [0] }
+    );
+    expect(verified.claims.role).toBe('authenticated');
+  });
+
+  it('verifies Firebase Custom Claims merger, blocking triggers, and paginated admin backfill without privilege escalation', async () => {
+    // 1. Claims helper preserves existing claims and never grants admin flags
+    const mergedNew = buildMergedAuthenticatedClaims({ tier: 'pro', locale: 'ar' });
+    expect(mergedNew).toEqual({
+      claims: { tier: 'pro', locale: 'ar', role: 'authenticated' },
+      changed: true,
+    });
+    expect(mergedNew.claims).not.toHaveProperty('admin');
+    expect(mergedNew.claims).not.toHaveProperty('is_admin');
+
+    const alreadySet = buildMergedAuthenticatedClaims({ role: 'authenticated', badge: 'tester' });
+    expect(alreadySet).toEqual({
+      claims: { role: 'authenticated', badge: 'tester' },
+      changed: false,
+    });
+
+    // 2. Paginated backfill across multiple pages, skipping already-migrated users and preserving claims
+    const updates: Array<{ uid: string; claims: Record<string, unknown> }> = [];
+    const mockAuthClient = {
+      listUsers: vi
+        .fn()
+        .mockResolvedValueOnce({
+          users: [
+            { uid: 'u1', email: 'u1@example.com', customClaims: { role: 'authenticated', plan: 'vip' } },
+            { uid: 'u2', email: 'u2@example.com', customClaims: { plan: 'free' } },
+          ],
+          pageToken: 'page_2',
+        })
+        .mockResolvedValueOnce({
+          users: [
+            { uid: 'u3', email: 'u3@example.com', customClaims: undefined },
+          ],
+          pageToken: undefined,
+        }),
+      setCustomUserClaims: vi.fn(async (uid: string, claims: Record<string, unknown>) => {
+        updates.push({ uid, claims });
+      }),
+    };
+
+    const summary = await backfillAuthenticatedRoleClaims(mockAuthClient, {
+      batchSize: 2,
+      dryRun: false,
+    });
+
+    expect(summary).toEqual({
+      dryRun: false,
+      totalScanned: 3,
+      updatedCount: 2,
+      skippedAlreadySetCount: 1,
+      failedCount: 0,
+      failures: [],
+    });
+    expect(updates).toEqual([
+      { uid: 'u2', claims: { plan: 'free', role: 'authenticated' } },
+      { uid: 'u3', claims: { role: 'authenticated' } },
+    ]);
+
+    // 3. Dry run scans without mutating
+    const drySetSpy = vi.fn();
+    const drySummary = await backfillAuthenticatedRoleClaims(
+      {
+        listUsers: vi.fn().mockResolvedValueOnce({
+          users: [{ uid: 'u_dry', customClaims: {} }],
+        }),
+        setCustomUserClaims: drySetSpy,
+      },
+      { dryRun: true }
+    );
+    expect(drySummary.dryRun).toBe(true);
+    expect(drySummary.updatedCount).toBe(1);
+    expect(drySetSpy).not.toHaveBeenCalled();
+
+    // 4. Functions & Firebase project configuration match testhub-50e79
+    const firebaserc = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), '.firebaserc'), 'utf8')
+    );
+    expect(firebaserc.projects?.default).toBe('testhub-50e79');
+
+    const functionsIndexTs = fs.readFileSync(
+      path.resolve(process.cwd(), 'functions/src/index.ts'),
+      'utf8'
+    );
+    expect(functionsIndexTs).toContain('beforeUserCreated');
+    expect(functionsIndexTs).toContain('beforeUserSignedIn');
+    expect(functionsIndexTs).toContain('injectRoleOnUserCreate');
+    expect(functionsIndexTs).toContain('injectRoleOnUserSignIn');
+    expect(functionsIndexTs).toContain('onAuthUserCreatedSetAuthenticatedRole');
+  });
+
+  it('verifies migration 033 auto-creates user_wallets, enforces authenticated role, and preserves RLS & diagnostics', () => {
+    const m033Path = path.resolve(
+      process.cwd(),
+      'supabase/migrations/20261209000033_testhub_google_auth_wallet_and_role_sync.sql'
+    );
+    const sql033 = fs.readFileSync(m033Path, 'utf8');
+
+    expect(sql033).toContain('CREATE OR REPLACE FUNCTION public.trg_users_ensure_wallet()');
+    expect(sql033).toContain('CREATE TRIGGER trg_users_auto_create_wallet');
+    expect(sql033).toContain('AFTER INSERT ON public.users');
+    expect(sql033).toContain('PERFORM public.ensure_user_wallet(v_uid);');
+    expect(sql033).toContain('AUTH_ROLE_NOT_AUTHENTICATED');
+    expect(sql033).toContain('INVALID_JWT_ROLE_CLAIM');
+    expect(sql033).toContain('CREATE OR REPLACE FUNCTION public.get_auth_context_diagnostics()');
+    expect(sql033).toContain('REVOKE ALL ON TABLE public.users FROM PUBLIC, anon;');
+    expect(sql033).toContain('REVOKE ALL ON TABLE public.user_wallets FROM PUBLIC, anon;');
+    expect(sql033).toContain("NOTIFY pgrst, 'reload schema';");
+
+    const executableSql033 = sql033.replace(/^\s*--.*$/gm, '');
+    expect(executableSql033).not.toMatch(/GRANT\s+.*\s+ON\s+(?:TABLE\s+)?public\.users\s+TO\s+anon/i);
+    expect(executableSql033).not.toMatch(/DELETE\s+FROM\s+public\./i);
+    expect(executableSql033).not.toMatch(/TRUNCATE\s+TABLE/i);
+    expect(executableSql033).not.toMatch(/DROP\s+FUNCTION/i);
+
+    const workflowYml = fs.readFileSync(
+      path.resolve(process.cwd(), '.github/workflows/deploy-admin-supabase.yml'),
+      'utf8'
+    );
+    expect(workflowYml).toContain('20261209000033_testhub_google_auth_wallet_and_role_sync.sql');
+
+    // Static check: no secret service account credentials or JWT console logging in src/
+    const fbDataServiceTs = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/services/firebaseDataService.ts'),
+      'utf8'
+    );
+    expect(fbDataServiceTs).not.toContain('PRIVATE KEY');
+    expect(fbDataServiceTs).not.toMatch(/console\.log\([^)]*token/i);
+  });
+
+  it('verifies user_wallets initialization after RPC sync and blocks silently missing wallets', async () => {
+    const syncRpcResponse = {
+      data: {
+        id: 'uid_wallet_check_1',
+        email: 'wallet@example.com',
+        name: 'Wallet Tester',
+        avatar_url: 'https://cdn.example.com/a.webp',
+        is_email_verified: true,
+        is_admin: false,
+      },
+      error: null,
+    };
+
+    await expect(
+      resolveAndSyncUserIdentity(
+        {
+          callSyncRpc: async () => syncRpcResponse,
+          verifyWalletInitialized: async () => false,
+        },
+        makeBaseAccount({ id: 'uid_wallet_check_1', email: 'wallet@example.com' }),
+        { fbEmail: 'wallet@example.com' }
+      )
+    ).rejects.toMatchObject({
+      name: 'AuthSyncDiagnosticError',
+      stage: 'wallet_init',
+      code: 'WALLET_NOT_INITIALIZED',
+    } satisfies Partial<AuthSyncDiagnosticError>);
+
+    const okUser = await resolveAndSyncUserIdentity(
+      {
+        callSyncRpc: async () => syncRpcResponse,
+        verifyWalletInitialized: async (uid) => uid === 'uid_wallet_check_1',
+      },
+      makeBaseAccount({ id: 'uid_wallet_check_1', email: 'wallet@example.com' }),
+      { fbEmail: 'wallet@example.com' }
+    );
+    expect(okUser.id).toBe('uid_wallet_check_1');
+  });
 });
+

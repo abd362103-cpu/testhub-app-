@@ -10,6 +10,7 @@ import {
   CREATE_CARD_STAGE_LABELS,
   IdentityConflictError,
   isIdentityConflictError,
+  AuthSyncDiagnosticError,
   sanitizeDiagnosticText,
   syncSupabaseRealtimeAuth,
   setResolvedSessionIdentity,
@@ -494,15 +495,19 @@ export interface SyncUserIdentityDeps {
     name: string | null;
     avatarUrl: string | null;
   }) => Promise<{ data: any; error: any }>;
-  fetchUserById: (uid: string) => Promise<{ data: any; error: any }>;
-  findUserByEmail: (email: string) => Promise<any | null>;
-  updateUserById: (
+  fetchUserById?: (uid: string) => Promise<{ data: any; error: any }>;
+  findUserByEmail?: (email: string) => Promise<any | null>;
+  updateUserById?: (
     uid: string,
     payload: ReturnType<typeof buildSafeSelfProfileUpdatePayload>
   ) => Promise<{ data: any; error: any }>;
-  insertUser: (row: Record<string, any>) => Promise<{ data: any; error: any }>;
+  insertUser?: (row: Record<string, any>) => Promise<{ data: any; error: any }>;
   verifyMappedIdentity?: (fbUid: string, resolvedUserId: string) => Promise<boolean>;
+  verifyWalletInitialized?: (resolvedUserId: string) => Promise<boolean>;
 }
+
+const THIRD_PARTY_AUTH_SYNC_REGEX =
+  /pgrst301|pgrst302|jwserror|jwsinvalidsignature|no suitable key|wrong key type|header parameter value not allowed|"alg" \(algorithm\)|alg.*not allowed|could not verify jwt|jwks|invalid jwt|invalidjwt/i;
 
 export async function resolveAndSyncUserIdentity(
   deps: SyncUserIdentityDeps,
@@ -518,11 +523,19 @@ export async function resolveAndSyncUserIdentity(
 ): Promise<UserAccount> {
   const cleanUid = (account.id || '').trim();
   if (!cleanUid) {
-    throw new Error('معرّف Firebase UID مفقود ولا يمكن مزامنة الحساب بدونه.');
+    throw new AuthSyncDiagnosticError({
+      stage: 'firebase_auth',
+      code: 'MISSING_FIREBASE_UID',
+      userMessage: 'معرّف Firebase UID مفقود ولا يمكن مزامنة الحساب بدونه.',
+    });
   }
 
   if (!account.isEmailVerified) {
-    throw new Error('يجب تأكيد البريد الإلكتروني أولاً قبل مزامنة الحساب.');
+    throw new AuthSyncDiagnosticError({
+      stage: 'firebase_auth',
+      code: 'EMAIL_VERIFICATION_REQUIRED',
+      userMessage: 'يجب تأكيد البريد الإلكتروني أولاً قبل مزامنة الحساب.',
+    });
   }
 
   const rawEmail = (hints?.fbEmail || account.email || '').trim().slice(0, 254);
@@ -531,7 +544,11 @@ export async function resolveAndSyncUserIdentity(
     rawEmail.toLowerCase() === 'developer@testhub.local' ||
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)
   ) {
-    throw new Error('تعذر التحقق من بريد إلكتروني صالح وموثق لحساب Firebase الحالي.');
+    throw new AuthSyncDiagnosticError({
+      stage: 'firebase_auth',
+      code: 'INVALID_FIREBASE_EMAIL',
+      userMessage: 'تعذر التحقق من بريد إلكتروني صالح وموثق لحساب Firebase الحالي.',
+    });
   }
   const normalizedEmail = rawEmail.toLowerCase();
 
@@ -555,7 +572,7 @@ export async function resolveAndSyncUserIdentity(
   const rpcAvatarCandidate =
     rawRpcAvatar && rawRpcAvatar !== defaultAvatar ? rawRpcAvatar : null;
 
-  // 1. Primary unified server-authoritative sync RPC
+  // Strictly use the server-authoritative SECURITY DEFINER RPC (zero direct client INSERT/UPDATE fallback)
   const { data: rpcData, error: rpcErr } = await deps.callSyncRpc({
     name: rpcNameCandidate,
     avatarUrl: rpcAvatarCandidate,
@@ -583,124 +600,75 @@ export async function resolveAndSyncUserIdentity(
         );
       }
     }
-    return mapUserRow(parsed);
-  }
-
-  if (rpcErr) {
-    if (isIdentityConflictError(rpcErr)) {
-      throw new IdentityConflictError(normalizedEmail);
+    const mappedUser = mapUserRow(parsed);
+    if (deps.verifyWalletInitialized) {
+      const walletExists = await deps.verifyWalletInitialized(mappedUser.id);
+      if (!walletExists) {
+        throw new AuthSyncDiagnosticError({
+          stage: 'wallet_init',
+          code: 'WALLET_NOT_INITIALIZED',
+          userMessage:
+            'تمت مزامنة الحساب ولكن تعذر التحقق من إنشاء محفظة النجوم (user_wallets). يرجى التأكد من تطبيق الترحيل 033 في Supabase.',
+          technicalReason: `user_wallets row missing for user_id=${mappedUser.id}`,
+        });
+      }
     }
-    if (!isRpcMissingError(rpcErr)) {
-      throw new Error(formatSupabaseError(rpcErr, 'فشل مزامنة بيانات الحساب في قاعدة البيانات.'));
-    }
+    return mappedUser;
   }
 
-  // 2. Strict fail-closed UID-first fallback when migration 021 RPC is not yet deployed
-  const { data: existing, error: checkErr } = await deps.fetchUserById(cleanUid);
-  if (checkErr) {
-    throw new Error(formatSupabaseError(checkErr, 'تعذر التحقق من سجل الحساب في قاعدة البيانات.'));
-  }
-
-  const existingByEmail = await deps.findUserByEmail(normalizedEmail);
-  if (existingByEmail && String(existingByEmail.id || '') !== cleanUid) {
+  if (isIdentityConflictError(rpcErr)) {
     throw new IdentityConflictError(normalizedEmail);
   }
 
-  const safeExistingAvatar =
-    typeof existing?.avatar_url === 'string' && isValidPersistedImageUrl(existing.avatar_url)
-      ? existing.avatar_url.trim().slice(0, 2048)
-      : undefined;
+  const errCode = String(rpcErr?.code || rpcErr?.statusCode || rpcErr?.status || '').trim();
+  const rawMsg = sanitizeDiagnosticText(
+    String(rpcErr?.message || rpcErr?.error_description || rpcErr?.details || rpcErr?.hint || '')
+  );
+  const combinedLower = `${errCode} ${rawMsg}`.toLowerCase();
 
-  const resolvedAvatar = (
-    safeOverrideAvatar ||
-    (safeExistingAvatar && safeExistingAvatar !== defaultAvatar ? safeExistingAvatar : undefined) ||
-    safeFbAvatar ||
-    safeExistingAvatar ||
-    rawAccountAvatar ||
-    defaultAvatar
-  ).slice(0, 2048);
+  if (THIRD_PARTY_AUTH_SYNC_REGEX.test(combinedLower)) {
+    throw new AuthSyncDiagnosticError({
+      stage: 'supabase_third_party_auth',
+      code: errCode || 'SUPABASE_THIRD_PARTY_AUTH_ERROR',
+      userMessage:
+        'رفض خادم Supabase رمز مصادقة Firebase في مرحلة Third-Party Auth. تأكد من تفعيل مزوّد Firebase لمشروع testhub-50e79 في Supabase.',
+      technicalReason: rawMsg || errCode || 'JWT rejected by Supabase Third-Party Auth',
+    });
+  }
 
-  const candidateName = (
-    hints?.overrideName ||
-    hints?.fbDisplayName ||
-    existing?.name ||
-    account.name ||
-    'مطور TestHub'
-  ).trim();
-  const resolvedName = (candidateName || 'مطور TestHub').slice(0, 100);
+  if (
+    combinedLower.includes('auth_role_not_authenticated') ||
+    combinedLower.includes('invalid_jwt_role_claim')
+  ) {
+    throw new AuthSyncDiagnosticError({
+      stage: 'rpc_sync_user',
+      code: errCode || 'AUTH_ROLE_NOT_AUTHENTICATED',
+      userMessage:
+        'تم رفض مزامنة الحساب لأن جلسة الطلب داخل Supabase ليست بصلاحية authenticated. تحقق من Custom Claims ثم أعد تسجيل الدخول.',
+      technicalReason: rawMsg,
+    });
+  }
 
-  const nowIso = new Date().toISOString();
-  const selfUpdatePayload = buildSafeSelfProfileUpdatePayload({
-    email: normalizedEmail,
-    name: resolvedName,
-    avatarUrl: resolvedAvatar,
-    isEmailVerified: true,
-    nowIso,
+  if (errCode === 'PGRST202' || errCode === '42883' || combinedLower.includes('could not find the function')) {
+    throw new AuthSyncDiagnosticError({
+      stage: 'rpc_sync_user',
+      code: errCode || 'PGRST202',
+      userMessage:
+        'دالة الخادم sync_verified_user_profile_atomic غير متوفرة أو غير مُحدَّثة في Supabase Schema Cache.',
+      technicalReason: rawMsg || 'sync_verified_user_profile_atomic missing',
+    });
+  }
+
+  const formattedUserMsg = formatSupabaseError(
+    rpcErr,
+    'فشل مزامنة بيانات الحساب عبر دالة الخادم sync_verified_user_profile_atomic.'
+  );
+  throw new AuthSyncDiagnosticError({
+    stage: 'rpc_sync_user',
+    code: errCode || (rpcData ? 'RPC_SYNC_FAILED' : 'EMPTY_RPC_RESPONSE'),
+    userMessage: formattedUserMsg,
+    technicalReason: rawMsg || (!rpcData ? 'Empty response from sync_verified_user_profile_atomic' : undefined),
   });
-
-  if (existing) {
-    if (String(existing.id || '') !== cleanUid) {
-      throw new IdentityConflictError(normalizedEmail);
-    }
-    const unchanged =
-      (existing.email ?? '').toLowerCase() === selfUpdatePayload.email &&
-      (existing.name ?? 'مطور TestHub') === selfUpdatePayload.name &&
-      (existing.avatar_url ?? '') === selfUpdatePayload.avatar_url &&
-      Boolean(existing.is_email_verified ?? false) === selfUpdatePayload.is_email_verified;
-
-    if (unchanged) {
-      return mapUserRow(existing);
-    }
-
-    const { data: updatedRow, error: updErr } = await deps.updateUserById(
-      cleanUid,
-      selfUpdatePayload
-    );
-    if (isIdentityConflictError(updErr)) {
-      throw new IdentityConflictError(normalizedEmail);
-    }
-    if (updErr || !updatedRow) {
-      throw new Error(formatSupabaseError(updErr, 'فشل تحديث بيانات الحساب في قاعدة البيانات.'));
-    }
-    if (String(updatedRow.id || '') !== cleanUid) {
-      throw new IdentityConflictError(normalizedEmail);
-    }
-    return mapUserRow(updatedRow);
-  }
-
-  const { data: insertedRow, error: insErr } = await deps.insertUser({
-    id: cleanUid,
-    ...selfUpdatePayload,
-    is_admin: false,
-    is_banned: false,
-    is_restricted: false,
-    is_verified_badge: false,
-    user_badges: [],
-    staff_role: 'user',
-    staff_permissions: {},
-    created_at: account.createdAt || nowIso,
-  });
-
-  if (!insErr && insertedRow) {
-    if (String(insertedRow.id || '') !== cleanUid) {
-      throw new IdentityConflictError(normalizedEmail);
-    }
-    return mapUserRow(insertedRow);
-  }
-
-  if (isIdentityConflictError(insErr)) {
-    throw new IdentityConflictError(normalizedEmail);
-  }
-
-  if (insErr?.code === '23505') {
-    const { data: conflictSameUid } = await deps.fetchUserById(cleanUid);
-    if (conflictSameUid && String(conflictSameUid.id || '') === cleanUid) {
-      return mapUserRow(conflictSameUid);
-    }
-    throw new IdentityConflictError(normalizedEmail);
-  }
-
-  throw new Error(formatSupabaseError(insErr, 'فشل إنشاء حساب المستخدم في قاعدة البيانات.'));
 }
 
 export interface PublishIndividualCardDeps {
@@ -1184,24 +1152,6 @@ export class SupabaseDataService {
     }
   }
 
-  private async findUserRowByEmail(email?: string): Promise<any | null> {
-    const clean = (email || '').trim().toLowerCase();
-    if (!clean || clean === 'developer@testhub.local' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
-      return null;
-    }
-    const escapedPattern = clean.replace(/[\\%_]/g, '\\$&');
-    const { data, error } = await supabase
-      .from('users')
-      .select('*')
-      .ilike('email', escapedPattern)
-      .limit(1)
-      .maybeSingle();
-    if (error || !data) {
-      return null;
-    }
-    return data;
-  }
-
   private async performSyncFirebaseUser(
     account: UserAccount,
     hints?: {
@@ -1220,13 +1170,6 @@ export class SupabaseDataService {
             p_name: params.name,
             p_avatar_url: params.avatarUrl,
           }),
-        fetchUserById: async (uid) =>
-          supabase.from('users').select('*').eq('id', uid).maybeSingle(),
-        findUserByEmail: (email) => this.findUserRowByEmail(email),
-        updateUserById: async (uid, payload) =>
-          supabase.from('users').update(payload).eq('id', uid).select('*').single(),
-        insertUser: async (row) =>
-          supabase.from('users').insert(row).select('*').single(),
         verifyMappedIdentity: async (fbUid, resolvedUserId) => {
           const { data, error } = await supabase
             .from('user_identity_mappings')
@@ -1240,6 +1183,25 @@ export class SupabaseDataService {
               String(data.firebase_uid || '').trim() === fbUid &&
               String(data.user_id || '').trim() === resolvedUserId
           );
+        },
+        verifyWalletInitialized: async (resolvedUserId) => {
+          const { data, error } = await supabase
+            .from('user_wallets')
+            .select('user_id')
+            .eq('user_id', resolvedUserId)
+            .maybeSingle();
+          if (error) {
+            throw new AuthSyncDiagnosticError({
+              stage: 'wallet_init',
+              code: String(error.code || 'WALLET_VERIFY_FAILED'),
+              userMessage: formatSupabaseError(
+                error,
+                'تعذر التحقق من إنشاء محفظة النجوم (user_wallets) في قاعدة البيانات.'
+              ),
+              technicalReason: sanitizeDiagnosticText(String(error.message || '')),
+            });
+          }
+          return Boolean(data && String(data.user_id || '').trim() === resolvedUserId);
         },
       },
       account,

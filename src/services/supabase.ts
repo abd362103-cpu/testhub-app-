@@ -49,22 +49,31 @@ function extractBearerToken(headersInit?: HeadersInit): string | null {
   return null;
 }
 
-interface ParsedJwtClaims {
+export interface ParsedJwtClaims {
   headerAlg?: string;
   exp?: number;
   sub?: string;
   iss?: string;
+  aud?: string;
+  role?: string;
+  email?: string;
+  emailVerified?: boolean;
 }
 
-function parseJwtMetadataSafe(token: string): ParsedJwtClaims | null {
+export function inspectFirebaseIdTokenClaims(token: string): ParsedJwtClaims | null {
+  if (typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
     return null;
   }
   try {
     const decodeB64Url = (segment: string) => {
-      const padded = segment.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((segment.length + 3) % 4);
-      return JSON.parse(atob(padded));
+      const padded =
+        segment.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((segment.length + 3) % 4);
+      const binary = atob(padded);
+      const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+      const utf8 = new TextDecoder().decode(bytes);
+      return JSON.parse(utf8);
     };
     const header = decodeB64Url(parts[0]);
     const payload = decodeB64Url(parts[1]);
@@ -73,10 +82,184 @@ function parseJwtMetadataSafe(token: string): ParsedJwtClaims | null {
       exp: typeof payload?.exp === 'number' ? payload.exp : undefined,
       sub: typeof payload?.sub === 'string' ? payload.sub : undefined,
       iss: typeof payload?.iss === 'string' ? payload.iss : undefined,
+      aud: typeof payload?.aud === 'string' ? payload.aud : undefined,
+      role: typeof payload?.role === 'string' ? payload.role.trim() : undefined,
+      email: typeof payload?.email === 'string' ? payload.email.trim().toLowerCase() : undefined,
+      emailVerified:
+        typeof payload?.email_verified === 'boolean'
+          ? payload.email_verified
+          : typeof payload?.email_verified === 'string'
+            ? payload.email_verified.toLowerCase() === 'true'
+            : undefined,
     };
   } catch {
     return null;
   }
+}
+
+function parseJwtMetadataSafe(token: string): ParsedJwtClaims | null {
+  return inspectFirebaseIdTokenClaims(token);
+}
+
+export type AuthSyncStage =
+  | 'firebase_auth'
+  | 'jwt_claims'
+  | 'supabase_third_party_auth'
+  | 'rpc_sync_user'
+  | 'wallet_init';
+
+export const AUTH_SYNC_STAGE_LABELS: Record<AuthSyncStage, string> = {
+  firebase_auth: 'مصادقة Firebase Auth',
+  jwt_claims: 'التحقق من صلاحيات التوكن (Firebase JWT Claims)',
+  supabase_third_party_auth: 'ربط Firebase مع Supabase Third-Party Auth',
+  rpc_sync_user: 'مزامنة المستخدم عبر دالة sync_verified_user_profile_atomic',
+  wallet_init: 'التحقق من إنشاء محفظة المستخدم (user_wallets)',
+};
+
+export class AuthSyncDiagnosticError extends Error {
+  public readonly stage: AuthSyncStage;
+  public readonly stageLabel: string;
+  public readonly code: string;
+  public readonly technicalReason: string;
+
+  constructor(params: {
+    stage: AuthSyncStage;
+    code: string;
+    userMessage: string;
+    technicalReason?: string;
+  }) {
+    const stageLabel = AUTH_SYNC_STAGE_LABELS[params.stage];
+    const cleanCode = (params.code || 'SYNC_ERROR').trim();
+    const cleanMsg = sanitizeDiagnosticText(params.userMessage);
+    const cleanReason = sanitizeDiagnosticText(params.technicalReason || '');
+    const formatted =
+      cleanReason && !cleanMsg.includes(cleanReason)
+        ? `[${stageLabel} | ${cleanCode}] ${cleanMsg} (${cleanReason})`
+        : `[${stageLabel} | ${cleanCode}] ${cleanMsg}`;
+    super(formatted);
+    this.name = 'AuthSyncDiagnosticError';
+    this.stage = params.stage;
+    this.stageLabel = stageLabel;
+    this.code = cleanCode;
+    this.technicalReason = cleanReason || cleanMsg;
+  }
+}
+
+export class MissingAuthenticatedRoleClaimError extends AuthSyncDiagnosticError {
+  public readonly observedRole?: string;
+
+  constructor(observedRole?: string) {
+    const roleDesc = observedRole ? `"${sanitizeDiagnosticText(observedRole)}"` : 'غير موجود';
+    super({
+      stage: 'jwt_claims',
+      code: 'MISSING_AUTHENTICATED_ROLE_CLAIM',
+      userMessage:
+        `رمز مصادقة Firebase ID Token لا يحتوي على الصلاحية المطلوبة ("role": "authenticated")؛ القيمة الحالية: ${roleDesc}. ` +
+        'تم إيقاف المزامنة لأن Supabase سيعامل الطلب كـ anon ويرفض الوصول لجدول المستخدمين. ' +
+        'يرجى نشر دوال Firebase Custom Claims وتنفيذ سكريبت التحديث للحسابات الحالية لمشروع testhub-50e79.',
+      technicalReason: `Expected JWT claim role="authenticated", received ${roleDesc}`,
+    });
+    this.name = 'MissingAuthenticatedRoleClaimError';
+    this.observedRole = observedRole;
+  }
+}
+
+export const DEFAULT_CLAIM_RETRY_DELAYS_MS = [0, 700, 1400, 2200] as const;
+
+export interface TokenRoleVerificationUserLike {
+  uid: string;
+  getIdToken: (forceRefresh?: boolean) => Promise<string>;
+  getIdTokenResult?: (forceRefresh?: boolean) => Promise<{ claims?: Record<string, unknown> }>;
+}
+
+/**
+ * Forces Firebase ID token refresh and verifies that the minted JWT carries
+ * `role: "authenticated"` before any Supabase request is attempted.
+ * Retries cleanly with bounded backoff to handle async onCreate claim propagation.
+ */
+export async function verifyFirebaseTokenHasAuthenticatedRole(
+  fbUser: TokenRoleVerificationUserLike,
+  options?: {
+    retryDelaysMs?: readonly number[];
+    expectedProjectId?: string;
+    reloadUser?: () => Promise<void>;
+  }
+): Promise<{ token: string; claims: ParsedJwtClaims }> {
+  const delays =
+    options?.retryDelaysMs && options.retryDelaysMs.length > 0
+      ? options.retryDelaysMs
+      : DEFAULT_CLAIM_RETRY_DELAYS_MS;
+  const expectedProjectId = (options?.expectedProjectId ?? firebaseProjectId ?? '').trim();
+
+  let lastClaims: ParsedJwtClaims | null = null;
+  let lastRole: string | undefined = undefined;
+
+  for (let attempt = 0; attempt < delays.length; attempt++) {
+    const waitMs = Math.max(0, delays[attempt] ?? 0);
+    if (attempt > 0 && waitMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      if (options?.reloadUser) {
+        await options.reloadUser().catch(() => {});
+      }
+    }
+
+    const token = await fbUser.getIdToken(true);
+    if (!token) {
+      throw new AuthSyncDiagnosticError({
+        stage: 'jwt_claims',
+        code: 'EMPTY_FIREBASE_ID_TOKEN',
+        userMessage: 'تعذر الحصول على رمز مصادقة Firebase ID Token من الجلسة الحالية.',
+      });
+    }
+
+    const claims = inspectFirebaseIdTokenClaims(token);
+    if (!claims) {
+      throw new AuthSyncDiagnosticError({
+        stage: 'jwt_claims',
+        code: 'INVALID_FIREBASE_JWT_FORMAT',
+        userMessage:
+          'صيغة Firebase ID Token غير صالحة ولا يمكن التحقق من بيانات الصلاحية (Custom Claims).',
+      });
+    }
+
+    if (claims.sub && fbUser.uid && claims.sub !== fbUser.uid) {
+      throw new AuthSyncDiagnosticError({
+        stage: 'jwt_claims',
+        code: 'TOKEN_UID_MISMATCH',
+        userMessage: 'معرّف المستخدم داخل Firebase ID Token لا يطابق الجلسة النشطة.',
+      });
+    }
+
+    if (expectedProjectId && claims.aud && claims.aud !== expectedProjectId) {
+      throw new AuthSyncDiagnosticError({
+        stage: 'jwt_claims',
+        code: 'TOKEN_PROJECT_MISMATCH',
+        userMessage: `رمز المصادقة صادر لمشروع Firebase (${claims.aud}) بدلاً من المشروع المطلوب (${expectedProjectId}).`,
+      });
+    }
+
+    let resolvedRole = claims.role;
+    if (!resolvedRole && typeof fbUser.getIdTokenResult === 'function') {
+      try {
+        const res = await fbUser.getIdTokenResult(false);
+        const rawRole = res?.claims?.role;
+        if (typeof rawRole === 'string' && rawRole.trim()) {
+          resolvedRole = rawRole.trim();
+        }
+      } catch {
+        // Ignore optional getIdTokenResult failures when JWT payload was already inspected
+      }
+    }
+
+    lastClaims = { ...claims, role: resolvedRole };
+    lastRole = resolvedRole;
+
+    if (resolvedRole === 'authenticated') {
+      return { token, claims: lastClaims };
+    }
+  }
+
+  throw new MissingAuthenticatedRoleClaimError(lastRole ?? lastClaims?.role);
 }
 
 export async function getValidatedFirebaseIdToken(forceRefresh = false): Promise<string | null> {
@@ -336,6 +519,14 @@ export async function syncSupabaseRealtimeAuth(options?: {
     const claims = parseJwtMetadataSafe(token);
     if (claims?.sub && claims.sub !== current.uid) {
       return { authenticated: false, uid: null, reason: 'uid_mismatch' };
+    }
+    if (!claims || claims.role !== 'authenticated') {
+      if (lastRealtimeAuthToken !== null || lastRealtimeAuthUid !== null) {
+        lastRealtimeAuthUid = null;
+        lastRealtimeAuthToken = null;
+        await supabase.realtime.setAuth(null).catch(() => {});
+      }
+      return { authenticated: false, uid: current.uid, reason: 'missing_authenticated_role_claim' };
     }
 
     if (lastRealtimeAuthUid !== current.uid || lastRealtimeAuthToken !== token) {
@@ -687,32 +878,43 @@ export function classifyCreateCardError(
 
 export function formatSupabaseError(error: any, fallbackMessage: string): string {
   if (!error) return fallbackMessage;
+  if (error instanceof AuthSyncDiagnosticError) {
+    return error.message;
+  }
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return 'انقطع الاتصال بالإنترنت. يرجى التحقق من الشبكة والمحاولة مرة أخرى.';
   }
 
-  const code = String(error?.code || '');
+  const code = String(error?.code || error?.statusCode || error?.status || '').trim();
   const status = Number(error?.statusCode || error?.status || 0);
-  const rawMessage = sanitizeDiagnosticText(String(error?.message || error?.error_description || ''));
+  const rawMessage = sanitizeDiagnosticText(
+    String(error?.message || error?.error_description || error?.details || '')
+  );
   const lower = rawMessage.toLowerCase();
 
+  if (
+    lower.includes('auth_role_not_authenticated') ||
+    lower.includes('invalid_jwt_role_claim')
+  ) {
+    return rawMessage;
+  }
   if (lower.includes('aborterror') || lower.includes('timeout') || lower.includes('مهلة')) {
-    return 'انتهت مهلة الاتصال بقاعدة البيانات. يرجى المحاولة مجدداً.';
+    return `انتهت مهلة الاتصال بقاعدة البيانات. يرجى المحاولة مجدداً.${code ? ` [${code}]` : ''}`;
   }
   if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('network')) {
-    return 'تعذر الاتصال بالخادم السحابي. يرجى التحقق من اتصال الإنترنت وإعدادات Supabase.';
+    return `تعذر الاتصال بالخادم السحابي. يرجى التحقق من اتصال الإنترنت وإعدادات Supabase.${rawMessage ? ` (${rawMessage})` : ''}`;
   }
   if (
     lower.includes('firebase authentication required') ||
     lower.includes('firebase id token') ||
     lower.includes('حساب firebase')
   ) {
-    return 'تعذر التحقق من حساب Firebase Authentication. يرجى تسجيل الدخول بحساب مفعّل والمحاولة مجدداً.';
+    return `تعذر التحقق من حساب Firebase Authentication. يرجى تسجيل الدخول بحساب مفعّل والمحاولة مجدداً.${rawMessage ? ` (${rawMessage})` : ''}`;
   }
   if (THIRD_PARTY_AUTH_PATTERN.test(rawMessage)) {
     const projectHint = firebaseProjectId ? ` (${firebaseProjectId})` : '';
-    return `رفض Supabase التحقق من رمز Firebase (Third-Party Auth / RS256 غير مفعّل). فعّل موفّر Firebase في Supabase Dashboard بمعرف المشروع${projectHint}.`;
+    return `رفض Supabase التحقق من رمز Firebase (Third-Party Auth / RS256 غير مفعّل). فعّل موفّر Firebase في Supabase Dashboard بمعرف المشروع${projectHint}.${code ? ` [${code}]` : ''}${rawMessage ? ` — ${rawMessage}` : ''}`;
   }
   if (
     code === 'PGRST301' ||
@@ -724,7 +926,7 @@ export function formatSupabaseError(error: any, fallbackMessage: string): string
     lower.includes('jwt expired') ||
     lower.includes('bad_jwt')
   ) {
-    return 'انتهت صلاحية رمز المصادقة (JWT) أو تعذر التحقق منه. يرجى تسجيل الخروج ثم إعادة الدخول.';
+    return `انتهت صلاحية رمز المصادقة (JWT) أو تعذر التحقق منه في Supabase [${code || 'JWT_ERROR'}]. يرجى تسجيل الخروج ثم إعادة الدخول.${rawMessage ? ` — ${rawMessage}` : ''}`;
   }
   if (lower.includes('account frozen') || lower.includes('مجمد')) {
     return rawMessage || 'حسابك مجمد حالياً بسبب تجاوز الحد الأقصى للمخالفات. تواصل مع الإدارة.';

@@ -8,3 +8,5 @@ coverage/
 !.env.example
 supabase/.temp/
 supabase/manual_maintenance/.backups/
+functions/lib/
+functions/node_modules/

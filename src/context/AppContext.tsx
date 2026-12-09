@@ -52,6 +52,8 @@ import {
   formatSupabaseError,
   CreateCardDiagnosticException,
   CREATE_CARD_STAGE_LABELS,
+  AuthSyncDiagnosticError,
+  sanitizeDiagnosticText,
   isIdentityConflictError,
   syncSupabaseRealtimeAuth,
   getEffectiveSessionUserId,
@@ -143,17 +145,29 @@ function getErrorInfo(err: unknown): { code: string; message: string } {
 }
 
 function mapFirebaseErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof AuthSyncDiagnosticError) {
+    return err.message;
+  }
   if (isIdentityConflictError(err)) {
     return err instanceof Error && err.message
       ? err.message
       : 'تعارض في هوية الحساب: البريد الإلكتروني مسجل مسبقاً بمعرّف حساب (Firebase UID) مختلف. تم إيقاف المزامنة لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً.';
   }
   const { code, message: rawMessage } = getErrorInfo(err);
+  const safeRawMessage = sanitizeDiagnosticText(rawMessage);
   if (
-    rawMessage.includes('Pending promise was never set') ||
-    rawMessage.includes('INTERNAL ASSERTION FAILED')
+    safeRawMessage.includes('Pending promise was never set') ||
+    safeRawMessage.includes('INTERNAL ASSERTION FAILED')
   ) {
     return 'تم مقاطعة نافذة تسجيل الدخول عبر Google. يرجى التأكد من السماح بالنوافذ المنبثقة والمحاولة مرة واحدة.';
+  }
+  if (
+    safeRawMessage.includes('AUTH_ROLE_NOT_AUTHENTICATED') ||
+    safeRawMessage.includes('MISSING_AUTHENTICATED_ROLE_CLAIM') ||
+    safeRawMessage.includes('PGRST') ||
+    safeRawMessage.includes('42501')
+  ) {
+    return safeRawMessage;
   }
   switch (code) {
     case 'auth/email-already-in-use':
@@ -188,7 +202,7 @@ function mapFirebaseErrorMessage(err: unknown, fallback: string): string {
         : 'هذا النطاق غير مضاف في Authorized domains داخل إعدادات Firebase Authentication.';
     }
     default:
-      return rawMessage || fallback;
+      return safeRawMessage || fallback;
   }
 }
 
