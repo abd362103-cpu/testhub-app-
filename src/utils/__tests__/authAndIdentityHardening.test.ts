@@ -677,7 +677,10 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       path.resolve(process.cwd(), '.github/workflows/deploy-admin-supabase.yml'),
       'utf8'
     );
-    expect(workflowYml).toContain('20261209000033_testhub_google_auth_wallet_and_role_sync.sql');
+    expect(workflowYml).toContain('No Database Migrations');
+    expect(workflowYml).toContain('supabase functions deploy admin-sync-action');
+    expect(workflowYml).not.toContain('20261209000033_testhub_google_auth_wallet_and_role_sync.sql');
+    expect(workflowYml).not.toContain('psql -f');
 
     expect(fs.existsSync(path.resolve(process.cwd(), 'src/services/firebaseDataService.ts'))).toBe(false);
   });
