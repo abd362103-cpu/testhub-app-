@@ -73,12 +73,6 @@ const AdminStarsManagementTab: React.FC = () => {
     void loadState();
   }, [loadState]);
 
-  useEffect(() => {
-    if (subTab === 'deleted_and_logs' && !auditSummary && !auditError && !auditLoading) {
-      void loadIntegrityAudit();
-    }
-  }, [subTab, auditSummary, auditError, auditLoading, loadIntegrityAudit]);
-
   const filteredWallets = useMemo(() => {
     const list = dashboard?.wallets || [];
     const q = walletSearch.trim().toLowerCase();
@@ -259,16 +253,11 @@ const AdminStarsManagementTab: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => {
-            void loadState();
-            if (subTab === 'deleted_and_logs') {
-              void loadIntegrityAudit();
-            }
-          }}
-          disabled={loading || auditLoading}
+          onClick={() => void loadState()}
+          disabled={loading}
           className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
         >
-          {loading || auditLoading ? (
+          {loading ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
           ) : (
             <RefreshCw className="w-3.5 h-3.5" />
