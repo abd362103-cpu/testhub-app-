@@ -845,7 +845,6 @@ const AdminStarsManagementTab: React.FC = () => {
               </div>
             </div>
           </div>
-          </div>
         </div>
       )}
     </div>
