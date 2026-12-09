@@ -448,38 +448,17 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
     setAuthSpy.mockRestore();
   });
 
-  it('Migration 034 preserves firebase_uid(), enforces authoritative auth.users verification, removes email auto-bridging, protects primary admin/anon tables, and is registered in CI workflow', () => {
-    const sql = readProjectFile(
-      'supabase/migrations/20261210000034_testhub_supabase_native_auth_transition.sql'
-    );
+  it('keeps the admin Edge Function deployment isolated from production SQL migrations', () => {
     const workflow = readProjectFile('.github/workflows/deploy-admin-supabase.yml');
-
-    // Preserves public.firebase_uid() cleanly without DROP FUNCTION
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.firebase_uid()');
-    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.firebase_uid');
-
-    // Adds authoritative auth.users check
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.is_auth_email_verified()');
-    expect(sql).toContain('FROM auth.users au');
-    expect(sql).toContain('au.email_confirmed_at IS NOT NULL');
-
-    // Removes email-only auto-bridging completely and fails closed with IDENTITY_EMAIL_CONFLICT
-    const sqlNoComments = sql.replace(/^\s*--.*$/gm, '');
-    expect(sqlNoComments).not.toContain('verified_jwt_auto_bridge');
-    expect(sql).toContain('IDENTITY_EMAIL_CONFLICT');
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.sync_verified_user_profile_atomic(');
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.reconcile_firebase_uid_by_verified_email()');
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.publish_individual_card_atomic(');
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.get_auth_context_diagnostics()');
-    expect(sql).toContain("'auth_provider_mode', 'supabase_native'");
-
-    // Keeps anon revoked on sensitive tables
-    expect(sql).toContain('REVOKE ALL ON TABLE public.users FROM PUBLIC, anon;');
-    expect(sql).toContain('REVOKE ALL ON TABLE public.user_wallets FROM PUBLIC, anon;');
-    expect(sql).toContain("NOTIFY pgrst, 'reload schema';");
-
-    expect(workflow).toContain(
+    const migrationPath = path.resolve(
+      process.cwd(),
       'supabase/migrations/20261210000034_testhub_supabase_native_auth_transition.sql'
     );
-  });
+
+    expect(fs.existsSync(migrationPath)).toBe(false);
+    expect(workflow).toContain('Deploy Admin Sync Edge Function (No Database Migrations)');
+    expect(workflow).toContain('Deploy admin-sync-action only (no SQL changes)');
+    expect(workflow).not.toMatch(/psql .*supabase\/migrations/i);
+    expect(workflow).not.toContain('20261210000034');
+  });;
 });
