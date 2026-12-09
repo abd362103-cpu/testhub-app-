@@ -119,14 +119,14 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     expect(rpcSpy).not.toHaveBeenCalled();
   });
 
-  it('fails closed with IdentityConflictError when RPC detects email registered under another Firebase UID', async () => {
+  it('fails closed with IdentityConflictError when RPC detects email registered under another Supabase Auth UID', async () => {
     const deps: SyncUserIdentityDeps = {
       callSyncRpc: async () => ({
         data: null,
         error: {
           code: 'P0001',
           message:
-            'IDENTITY_EMAIL_CONFLICT: البريد الإلكتروني (conflict@example.com) مسجل مسبقاً في قاعدة البيانات بمعرف حساب (Firebase UID) مختلف.',
+            'IDENTITY_EMAIL_CONFLICT: البريد الإلكتروني (conflict@example.com) مسجل مسبقاً في قاعدة البيانات بمعرف حساب (Supabase Auth UID) مختلف.',
         },
       }),
       fetchUserById: vi.fn(),
@@ -211,7 +211,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       code: '42501',
     } satisfies Partial<AuthSyncDiagnosticError>);
 
-    // PGRST301 / Third-Party Auth rejection -> points to supabase_third_party_auth stage
+    // PGRST301 / Third-Party Auth rejection -> points to supabase_auth stage
     await expect(
       resolveAndSyncUserIdentity(
         makeRpcFailDeps({ code: 'PGRST301', message: 'JWSError: No suitable key' }),
@@ -220,7 +220,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       )
     ).rejects.toMatchObject({
       name: 'AuthSyncDiagnosticError',
-      stage: 'supabase_third_party_auth',
+      stage: 'supabase_auth',
       code: 'PGRST301',
     } satisfies Partial<AuthSyncDiagnosticError>);
 
@@ -378,7 +378,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
             data: null,
             error: {
               code: 'P0001',
-              message: 'IDENTITY_EMAIL_CONFLICT: email belongs to another Firebase UID',
+              message: 'IDENTITY_EMAIL_CONFLICT: email belongs to another Supabase Auth UID',
             },
           }),
         },
