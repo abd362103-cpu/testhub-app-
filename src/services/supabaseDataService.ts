@@ -582,7 +582,6 @@ export async function resolveAndSyncUserIdentity(
   if (!rpcErr && rpcData) {
     const parsed = Array.isArray(rpcData) ? rpcData[0] : rpcData;
     const returnedId = String(parsed?.id || '').trim();
-    const returnedEmail = String(parsed?.email || '').trim().toLowerCase();
     if (!parsed || !returnedId) {
       throw new IdentityConflictError(
         normalizedEmail,
@@ -590,16 +589,10 @@ export async function resolveAndSyncUserIdentity(
       );
     }
     if (returnedId !== cleanUid) {
-      const mappingVerified =
-        returnedEmail === normalizedEmail && deps.verifyMappedIdentity
-          ? await deps.verifyMappedIdentity(cleanUid, returnedId)
-          : false;
-      if (!mappingVerified) {
-        throw new IdentityConflictError(
-          normalizedEmail,
-          'تعارض في هوية الحساب: معرّف السجل المرجع من قاعدة البيانات لا يطابق معرّف Supabase Auth UID الحالي دون ربط هوية موثق.'
-        );
-      }
+      throw new IdentityConflictError(
+        normalizedEmail,
+        'تعارض في هوية الحساب: معرّف السجل المرجع من قاعدة البيانات لا يطابق معرّف جلسة Supabase Auth الحالية. أُوقفت المزامنة لحماية الحساب.'
+      );
     }
     const mappedUser = mapUserRow(parsed);
     if (deps.verifyWalletInitialized) {
