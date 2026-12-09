@@ -1,13 +1,19 @@
-name: Deploy Admin Sync Migration & Function
+name: Deploy Admin Sync Edge Function (No Database Migrations)
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-admin-sync-action
+  cancel-in-progress: false
+
 jobs:
-  deploy-admin:
+  deploy-admin-function:
     runs-on: ubuntu-latest
     env:
-      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
 
@@ -16,42 +22,22 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validate required secrets
+        shell: bash
         run: |
-          if [ -z "$SUPABASE_DB_URL" ] || [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$SUPABASE_PROJECT_ID" ]; then
-            echo "Missing required secrets: SUPABASE_DB_URL, SUPABASE_ACCESS_TOKEN, SUPABASE_PROJECT_ID"
+          set -euo pipefail
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ] || [ -z "$SUPABASE_PROJECT_ID" ]; then
+            echo "::error::Missing SUPABASE_ACCESS_TOKEN or SUPABASE_PROJECT_ID."
             exit 1
           fi
 
-      - name: Install PostgreSQL client
-        run: |
-          sudo apt-get update -y
-          sudo apt-get install -y postgresql-client
-
-      - name: Apply Admin & Star System SQL Migrations (028..034)
-        run: |
-          test -f supabase/migrations/20261207000028_testhub_admin_full_sync_and_audit.sql
-          test -f supabase/migrations/20261207000029_testhub_admin_delete_rls_storage_fix.sql
-          test -f supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql
-          test -f supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql
-          test -f supabase/migrations/20261208000032_testhub_identity_storage_rls_and_star_sweep.sql
-          test -f supabase/migrations/20261209000033_testhub_google_auth_wallet_and_role_sync.sql
-          test -f supabase/migrations/20261210000034_testhub_supabase_native_auth_transition.sql
-          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261207000028_testhub_admin_full_sync_and_audit.sql
-          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261207000029_testhub_admin_delete_rls_storage_fix.sql
-          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql
-          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql
-          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000032_testhub_identity_storage_rls_and_star_sweep.sql
-          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261209000033_testhub_google_auth_wallet_and_role_sync.sql
-          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261210000034_testhub_supabase_native_auth_transition.sql
-
       - name: Setup Supabase CLI
-        uses: supabase/setup-cli@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        uses: supabase/setup-cli@v3
         with:
           version: latest
 
-      - name: Deploy admin-sync-action Edge Function
+      - name: Deploy admin-sync-action only (no SQL changes)
+        shell: bash
         run: |
+          set -euo pipefail
           test -f supabase/functions/admin-sync-action/index.ts
-          supabase functions deploy admin-sync-action --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --yes
+          supabase functions deploy admin-sync-action --project-ref "$SUPABASE_PROJECT_ID"

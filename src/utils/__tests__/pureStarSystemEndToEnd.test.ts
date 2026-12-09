@@ -35,7 +35,7 @@ function readProjectFile(relPath: string): string {
 
 function makeAccount(overrides?: Partial<UserAccount>): UserAccount {
   return {
-    id: 'fb_uid_default',
+    id: 'supabase_uid_default',
     email: 'dev@example.com',
     name: 'Developer',
     avatarUrl: 'https://cdn.example.com/avatar.webp',
@@ -49,16 +49,15 @@ function makeAccount(overrides?: Partial<UserAccount>): UserAccount {
 }
 
 describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Contracts', () => {
-  it('1. Handles linked, unlinked, and email-conflict identities with hasResolvedSessionIdentityFor isolation', async () => {
+  it('1. Requires exact native Supabase UID matching and fails closed on profile ID mismatch', async () => {
     clearResolvedSessionIdentity();
-    expect(hasResolvedSessionIdentityFor('fb_linked')).toBe(false);
+    expect(hasResolvedSessionIdentityFor('auth_linked')).toBe(false);
 
-    // Linked legacy identity via user_identity_mappings
     const linked = await resolveAndSyncUserIdentity(
       {
         callSyncRpc: async () => ({
           data: {
-            id: 'legacy_db_uid_1',
+            id: 'auth_linked',
             email: 'linked@example.com',
             name: 'Linked Dev',
             is_email_verified: true,
@@ -70,21 +69,18 @@ describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Con
         findUserByEmail: vi.fn(),
         updateUserById: vi.fn(),
         insertUser: vi.fn(),
-        verifyMappedIdentity: async (fbUid, dbUid) =>
-          fbUid === 'fb_linked' && dbUid === 'legacy_db_uid_1',
       },
-      makeAccount({ id: 'fb_linked', email: 'linked@example.com' }),
-      { fbEmail: 'linked@example.com' }
+      makeAccount({ id: 'auth_linked', email: 'linked@example.com' }),
+      { authEmail: 'linked@example.com' }
     );
-    expect(linked.id).toBe('legacy_db_uid_1');
+    expect(linked.id).toBe('auth_linked');
 
-    setResolvedSessionIdentity('fb_linked', 'legacy_db_uid_1');
-    expect(hasResolvedSessionIdentityFor('fb_linked')).toBe(true);
-    expect(hasResolvedSessionIdentityFor('fb_other')).toBe(false);
-    expect(getEffectiveSessionUserId('fb_linked')).toBe('legacy_db_uid_1');
-    expect(getEffectiveSessionUserId('fb_other')).toBe('fb_other');
+    setResolvedSessionIdentity('auth_linked', 'auth_linked');
+    expect(hasResolvedSessionIdentityFor('auth_linked')).toBe(true);
+    expect(hasResolvedSessionIdentityFor('auth_other')).toBe(false);
+    expect(getEffectiveSessionUserId('auth_linked')).toBe('auth_linked');
+    expect(getEffectiveSessionUserId('auth_other')).toBe('auth_other');
 
-    // Unlinked mismatched ID fails closed
     await expect(
       resolveAndSyncUserIdentity(
         {
@@ -101,15 +97,14 @@ describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Con
           findUserByEmail: vi.fn(),
           updateUserById: vi.fn(),
           insertUser: vi.fn(),
-          verifyMappedIdentity: async () => false,
         },
-        makeAccount({ id: 'fb_unlinked', email: 'linked@example.com' }),
-        { fbEmail: 'linked@example.com' }
+        makeAccount({ id: 'auth_unlinked', email: 'linked@example.com' }),
+        { authEmail: 'linked@example.com' }
       )
     ).rejects.toBeInstanceOf(IdentityConflictError);
 
     clearResolvedSessionIdentity();
-    expect(hasResolvedSessionIdentityFor('fb_linked')).toBe(false);
+    expect(hasResolvedSessionIdentityFor('auth_linked')).toBe(false);
   });
 
   it('2. Publishes individual card with +5 stars idempotently and removes legacy is_group_only & 14-quota defaults', async () => {
@@ -439,17 +434,17 @@ describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Con
     const adminModal = readProjectFile('src/components/modals/AdminDashboardModal.tsx');
     const svc = readProjectFile('src/services/supabaseDataService.ts');
     const adminEdgeFn = readProjectFile('supabase/functions/admin-sync-action/index.ts');
-    const linkEdgeFn = readProjectFile('supabase/functions/link-identity/index.ts');
+    const linkEdgeFnPath = path.resolve(ROOT, 'supabase/functions/link-identity/index.ts');
 
     expect(adminModal).toContain('{card.joinedTestersCount} مختبر ({card.completedTestersCount} مكتمل)');
     expect(adminModal).not.toContain('requiredTestersCount');
     expect(svc).not.toContain('row.required_testers_count ?? 14');
     expect(adminEdgeFn).not.toContain('group_members');
     expect(adminEdgeFn).not.toContain('test_groups');
-    expect(linkEdgeFn).not.toContain('group_members');
+    expect(fs.existsSync(linkEdgeFnPath)).toBe(false);
   });
 
-  it('16. Confirms Migration 032 avoids reckless DROP CASCADE, preserves RLS helpers, protects abd362103@gmail.com, and is wired in CI workflow', () => {
+  it('16. Confirms Migration 032 avoids reckless DROP CASCADE, preserves RLS helpers, protects abd362103@gmail.com, and is not replayed by the Edge Function workflow', () => {
     const sql032 = readProjectFile(
       'supabase/migrations/20261208000032_testhub_identity_storage_rls_and_star_sweep.sql'
     );
@@ -465,11 +460,8 @@ describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Con
     expect(sql032).toContain("WHERE lower(trim(email)) = 'abd362103@gmail.com'");
     expect(sql032).toContain("NOTIFY pgrst, 'reload schema';");
 
-    expect(workflow).toContain(
-      'supabase/migrations/20261208000032_testhub_identity_storage_rls_and_star_sweep.sql'
-    );
-    expect(workflow).toContain(
-      'psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000032_testhub_identity_storage_rls_and_star_sweep.sql'
-    );
+    expect(workflow).toContain('No Database Migrations');
+    expect(workflow).not.toContain('20261208000032_testhub_identity_storage_rls_and_star_sweep.sql');
+    expect(workflow).not.toContain('psql -f');
   });
 });

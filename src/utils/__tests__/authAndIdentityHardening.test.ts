@@ -11,21 +11,18 @@ import {
   AuthSyncDiagnosticError,
   CreateCardDiagnosticException,
   IdentityConflictError,
-  MissingAuthenticatedRoleClaimError,
   classifyCreateCardError,
   clearResolvedSessionIdentity,
   formatSupabaseError,
   getEffectiveSessionUserId,
-  inspectFirebaseIdTokenClaims,
   isIdentityConflictError,
   setResolvedSessionIdentity,
-  verifyFirebaseTokenHasAuthenticatedRole,
 } from '../../services/supabase';
 import type { UserAccount } from '../../types';
 
 function makeBaseAccount(overrides?: Partial<UserAccount>): UserAccount {
   return {
-    id: 'fb_uid_123',
+    id: 'supabase_uid_123',
     email: 'dev@example.com',
     name: 'Test Developer',
     avatarUrl: 'https://cdn.example.com/avatar.webp',
@@ -39,6 +36,13 @@ function makeBaseAccount(overrides?: Partial<UserAccount>): UserAccount {
 }
 
 describe('UID-First Identity Sync & Card Publish Hardening', () => {
+  it('never remaps a native Supabase Auth UID to a different profile ID', () => {
+    clearResolvedSessionIdentity();
+    setResolvedSessionIdentity('auth-user-uid', 'legacy-profile-id');
+    expect(getEffectiveSessionUserId('auth-user-uid')).toBe('auth-user-uid');
+    clearResolvedSessionIdentity();
+  });
+
   it('syncs verified user via unified sync_verified_user_profile_atomic RPC and preserves admin privileges', async () => {
     const calledWith: Array<{ name: string | null; avatarUrl: string | null }> = [];
     const deps: SyncUserIdentityDeps = {
@@ -46,7 +50,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
         calledWith.push(params);
         return {
           data: {
-            id: 'fb_uid_admin',
+            id: 'supabase_uid_admin',
             email: 'admin@example.com',
             name: 'Admin User',
             avatar_url: 'https://cdn.example.com/custom-admin.webp',
@@ -80,15 +84,15 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     const synced = await resolveAndSyncUserIdentity(
       deps,
       makeBaseAccount({
-        id: 'fb_uid_admin',
+        id: 'supabase_uid_admin',
         email: 'admin@example.com',
         isAdmin: false,
       }),
-      { fbDisplayName: 'Admin User', fbEmail: 'ADMIN@example.com' }
+      { authDisplayName: 'Admin User', authEmail: 'ADMIN@example.com' }
     );
 
     expect(calledWith).toHaveLength(1);
-    expect(synced.id).toBe('fb_uid_admin');
+    expect(synced.id).toBe('supabase_uid_admin');
     expect(synced.email).toBe('admin@example.com');
     expect(synced.isAdmin).toBe(true);
     expect(synced.staffRole).toBe('supervisor');
@@ -115,21 +119,21 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       resolveAndSyncUserIdentity(
         deps,
         makeBaseAccount({ email: 'developer@testhub.local' }),
-        { fbEmail: 'developer@testhub.local' }
+        { authEmail: 'developer@testhub.local' }
       )
     ).rejects.toThrow('بريد إلكتروني صالح');
 
     expect(rpcSpy).not.toHaveBeenCalled();
   });
 
-  it('fails closed with IdentityConflictError when RPC detects email registered under another Firebase UID', async () => {
+  it('fails closed with IdentityConflictError when RPC detects email registered under another Supabase Auth UID', async () => {
     const deps: SyncUserIdentityDeps = {
       callSyncRpc: async () => ({
         data: null,
         error: {
           code: 'P0001',
           message:
-            'IDENTITY_EMAIL_CONFLICT: البريد الإلكتروني (conflict@example.com) مسجل مسبقاً في قاعدة البيانات بمعرف حساب (Firebase UID) مختلف.',
+            'IDENTITY_EMAIL_CONFLICT: البريد الإلكتروني (conflict@example.com) مسجل مسبقاً في قاعدة البيانات بمعرف حساب (Supabase Auth UID) مختلف.',
         },
       }),
       fetchUserById: vi.fn(),
@@ -141,14 +145,14 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     await expect(
       resolveAndSyncUserIdentity(
         deps,
-        makeBaseAccount({ id: 'new_fb_uid', email: 'conflict@example.com' }),
-        { fbEmail: 'conflict@example.com' }
+        makeBaseAccount({ id: 'new_supabase_uid', email: 'conflict@example.com' }),
+        { authEmail: 'conflict@example.com' }
       )
     ).rejects.toBeInstanceOf(IdentityConflictError);
   });
 
-  it('fails closed when RPC returns a row whose id does not match caller Firebase UID unless verified in user_identity_mappings', async () => {
-    const baseDeps: SyncUserIdentityDeps = {
+  it('fails closed whenever RPC returns a profile id different from the active Supabase Auth UID', async () => {
+    const deps: SyncUserIdentityDeps = {
       callSyncRpc: async () => ({
         data: {
           id: 'different_uid_in_db',
@@ -165,58 +169,13 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       insertUser: vi.fn(),
     };
 
-    // Without verifyMappedIdentity -> fail closed
     await expect(
       resolveAndSyncUserIdentity(
-        baseDeps,
-        makeBaseAccount({ id: 'caller_fb_uid', email: 'user@example.com' }),
-        { fbEmail: 'user@example.com' }
+        deps,
+        makeBaseAccount({ id: 'caller_supabase_uid', email: 'user@example.com' }),
+        { authEmail: 'user@example.com' }
       )
     ).rejects.toBeInstanceOf(IdentityConflictError);
-
-    // With verifyMappedIdentity returning false -> fail closed
-    await expect(
-      resolveAndSyncUserIdentity(
-        {
-          ...baseDeps,
-          verifyMappedIdentity: async () => false,
-        },
-        makeBaseAccount({ id: 'caller_fb_uid', email: 'user@example.com' }),
-        { fbEmail: 'user@example.com' }
-      )
-    ).rejects.toBeInstanceOf(IdentityConflictError);
-
-    // With verifyMappedIdentity returning true AND email mismatch -> fail closed
-    await expect(
-      resolveAndSyncUserIdentity(
-        {
-          ...baseDeps,
-          verifyMappedIdentity: async () => true,
-        },
-        makeBaseAccount({ id: 'caller_fb_uid', email: 'other@example.com' }),
-        { fbEmail: 'other@example.com' }
-      )
-    ).rejects.toBeInstanceOf(IdentityConflictError);
-
-    // With verifyMappedIdentity returning true AND matching verified email -> resolves mapped legacy admin
-    const mappedSynced = await resolveAndSyncUserIdentity(
-      {
-        ...baseDeps,
-        verifyMappedIdentity: async (fbUid, resolvedId) =>
-          fbUid === 'caller_fb_uid' && resolvedId === 'different_uid_in_db',
-      },
-      makeBaseAccount({ id: 'caller_fb_uid', email: 'user@example.com', isAdmin: false }),
-      { fbEmail: 'user@example.com' }
-    );
-    expect(mappedSynced.id).toBe('different_uid_in_db');
-    expect(mappedSynced.isAdmin).toBe(true);
-
-    clearResolvedSessionIdentity();
-    setResolvedSessionIdentity('caller_fb_uid', 'different_uid_in_db');
-    expect(getEffectiveSessionUserId('caller_fb_uid')).toBe('different_uid_in_db');
-    expect(getEffectiveSessionUserId('unrelated_fb_uid')).toBe('unrelated_fb_uid');
-    clearResolvedSessionIdentity();
-    expect(getEffectiveSessionUserId('caller_fb_uid')).toBe('caller_fb_uid');
   });
 
   it('fails closed without direct public.users INSERT/UPDATE fallback when sync_verified_user_profile_atomic RPC errors', async () => {
@@ -238,7 +197,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       resolveAndSyncUserIdentity(
         makeRpcFailDeps({ code: 'PGRST202', message: 'Could not find the function sync_verified_user_profile_atomic' }),
         makeBaseAccount({ id: 'uid_no_fallback_1', email: 'nofallback@example.com' }),
-        { fbEmail: 'nofallback@example.com' }
+        { authEmail: 'nofallback@example.com' }
       )
     ).rejects.toMatchObject({
       name: 'AuthSyncDiagnosticError',
@@ -251,7 +210,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       resolveAndSyncUserIdentity(
         makeRpcFailDeps({ code: '42501', message: 'AUTH_ROLE_NOT_AUTHENTICATED: missing role claim' }),
         makeBaseAccount({ id: 'uid_no_fallback_2', email: 'anonrole@example.com' }),
-        { fbEmail: 'anonrole@example.com' }
+        { authEmail: 'anonrole@example.com' }
       )
     ).rejects.toMatchObject({
       name: 'AuthSyncDiagnosticError',
@@ -259,16 +218,16 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       code: '42501',
     } satisfies Partial<AuthSyncDiagnosticError>);
 
-    // PGRST301 / Third-Party Auth rejection -> points to supabase_third_party_auth stage
+    // PGRST301 / Supabase Auth rejection -> points to supabase_auth stage
     await expect(
       resolveAndSyncUserIdentity(
         makeRpcFailDeps({ code: 'PGRST301', message: 'JWSError: No suitable key' }),
         makeBaseAccount({ id: 'uid_no_fallback_3', email: 'tpa@example.com' }),
-        { fbEmail: 'tpa@example.com' }
+        { authEmail: 'tpa@example.com' }
       )
     ).rejects.toMatchObject({
       name: 'AuthSyncDiagnosticError',
-      stage: 'supabase_third_party_auth',
+      stage: 'supabase_auth',
       code: 'PGRST301',
     } satisfies Partial<AuthSyncDiagnosticError>);
 
@@ -320,7 +279,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
           insertUser: vi.fn(),
         },
         makeBaseAccount({ id: uid, email: 'multi@example.com' }),
-        { fbEmail: 'multi@example.com' }
+        { authEmail: 'multi@example.com' }
       ).finally(() => inFlight.delete(uid));
       inFlight.set(uid, p);
       return p;
@@ -426,7 +385,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
             data: null,
             error: {
               code: 'P0001',
-              message: 'IDENTITY_EMAIL_CONFLICT: email belongs to another Firebase UID',
+              message: 'IDENTITY_EMAIL_CONFLICT: email belongs to another Supabase Auth UID',
             },
           }),
         },
@@ -548,7 +507,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     expect(sql024).not.toMatch(/UPDATE\s+public\.users\s+SET\s+id\b/i);
   });
 
-  it('verifies migration 025 and unified rebuild runner cleanly retire legacy groups while protecting abd362103@gmail.com', () => {
+  it('verifies migration 025 remains historical and destructive legacy rebuild tooling is absent', () => {
     const m025Path = path.resolve(
       process.cwd(),
       'supabase/migrations/20261206000025_testhub_clean_individual_rebuild.sql'
@@ -608,30 +567,10 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       process.cwd(),
       'supabase/manual_maintenance/execute_clean_rebuild.ts'
     );
-    const runnerTs = fs.readFileSync(runnerPath, 'utf8');
-    expect(runnerTs).toContain("const KEEP_ADMIN_EMAIL = 'abd362103@gmail.com';");
-    expect(runnerTs).toContain('ADMIN_IDENTITY_CONFLICT_ABORT');
-    expect(runnerTs).toContain('FIREBASE_ADMIN_CONFLICT_ABORT');
-    expect(runnerTs).toContain('FIREBASE_BATCH_DELETE_PARTIAL_ERROR');
-    expect(runnerTs).toContain('FIREBASE_POST_DELETE_VERIFICATION_ABORT');
-    expect(runnerTs).toContain('createAndVerifyPrePurgeBackup');
-    expect(runnerTs).toContain('--backup-only');
-    expect(runnerTs).toContain('--firebase-and-storage-only');
-    expect(runnerTs).toContain('--db-purge-only');
-    expect(runnerTs).toContain('STORAGE_POST_DELETE_VERIFICATION_ABORT');
-    expect(runnerTs).toContain('STORAGE_LEGACY_BUCKET_DELETE_ABORT');
-    expect(runnerTs).toContain('includeEmptyPlaceholders');
-    expect(runnerTs).toContain('supabase.storage.from(bucket).remove');
-    expect(runnerTs).toContain("supabase.rpc(\n      'admin_purge_legacy_trial_data_for_clean_rebuild'");
-
-    const imageServiceTs = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/services/imageService.ts'),
-      'utf8'
-    );
-    expect(imageServiceTs).not.toContain('uploadStrictPrivateGroupImage');
-    expect(imageServiceTs).not.toContain('uploadGroupFrameTemplateImage');
-    expect(imageServiceTs).not.toContain('group-proofs');
-    expect(imageServiceTs).not.toContain('chat-uploads');
+    expect(fs.existsSync(runnerPath)).toBe(false);
+    expect(
+      fs.existsSync(path.resolve(process.cwd(), '.github/workflows/testhub-clean-rebuild.yml'))
+    ).toBe(false);
   });
 
   it('verifies migration 027 enables safe verified-JWT auto-bridging while blocking conflicts and never mutating public.users.id', () => {
@@ -677,68 +616,9 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       path.resolve(process.cwd(), 'src/context/AppContext.tsx'),
       'utf8'
     );
-    const recoveryModalTriggers = appContextTs.match(/setAuthStep\('identity_recovery'\)/g) || [];
-    expect(recoveryModalTriggers.length).toBeGreaterThanOrEqual(4);
-  });
-
-  it('verifies Firebase JWT claim inspection, role=authenticated guard, and project/UID checks', async () => {
-    const b64Url = (obj: Record<string, unknown>) => {
-      const bytes = new TextEncoder().encode(JSON.stringify(obj));
-      let bin = '';
-      for (const b of bytes) bin += String.fromCharCode(b);
-      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    };
-    const mkJwt = (payload: Record<string, unknown>) =>
-      `${b64Url({ alg: 'RS256', typ: 'JWT' })}.${b64Url(payload)}.sig`;
-
-    const decoded = inspectFirebaseIdTokenClaims(
-      mkJwt({
-        sub: 'fb_uid_utf8',
-        aud: 'testhub-50e79',
-        role: 'authenticated',
-        email: 'DEV@Example.COM',
-        email_verified: true,
-        name: 'مطور تِست هب',
-      })
-    );
-    expect(decoded).toMatchObject({
-      headerAlg: 'RS256',
-      sub: 'fb_uid_utf8',
-      aud: 'testhub-50e79',
-      role: 'authenticated',
-      email: 'dev@example.com',
-      emailVerified: true,
-    });
-
-    // Rejects missing role claim after bounded retry
-    await expect(
-      verifyFirebaseTokenHasAuthenticatedRole(
-        {
-          uid: 'uid_missing_role',
-          getIdToken: vi.fn().mockResolvedValue(
-            mkJwt({ sub: 'uid_missing_role', aud: 'testhub-50e79', email_verified: true })
-          ),
-        },
-        { expectedProjectId: 'testhub-50e79', retryDelaysMs: [0, 1] }
-      )
-    ).rejects.toBeInstanceOf(MissingAuthenticatedRoleClaimError);
-
-    // Succeeds when role: authenticated is present
-    const verified = await verifyFirebaseTokenHasAuthenticatedRole(
-      {
-        uid: 'uid_ok',
-        getIdToken: vi.fn().mockResolvedValue(
-          mkJwt({
-            sub: 'uid_ok',
-            aud: 'testhub-50e79',
-            role: 'authenticated',
-            email_verified: true,
-          })
-        ),
-      },
-      { expectedProjectId: 'testhub-50e79', retryDelaysMs: [0] }
-    );
-    expect(verified.claims.role).toBe('authenticated');
+    expect(appContextTs).not.toContain('identity_recovery');
+    expect(appContextTs).not.toContain('recoverIdentityUsingKey');
+    expect(fs.existsSync(path.resolve(process.cwd(), 'supabase/functions/link-identity/index.ts'))).toBe(false);
   });
 
   it('verifies complete removal of legacy Firebase files and serverless functions', () => {
@@ -777,7 +657,10 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       path.resolve(process.cwd(), '.github/workflows/deploy-admin-supabase.yml'),
       'utf8'
     );
-    expect(workflowYml).toContain('20261209000033_testhub_google_auth_wallet_and_role_sync.sql');
+    expect(workflowYml).toContain('No Database Migrations');
+    expect(workflowYml).toContain('supabase functions deploy admin-sync-action');
+    expect(workflowYml).not.toContain('20261209000033_testhub_google_auth_wallet_and_role_sync.sql');
+    expect(workflowYml).not.toContain('psql -f');
 
     expect(fs.existsSync(path.resolve(process.cwd(), 'src/services/firebaseDataService.ts'))).toBe(false);
   });
@@ -802,7 +685,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
           verifyWalletInitialized: async () => false,
         },
         makeBaseAccount({ id: 'uid_wallet_check_1', email: 'wallet@example.com' }),
-        { fbEmail: 'wallet@example.com' }
+        { authEmail: 'wallet@example.com' }
       )
     ).rejects.toMatchObject({
       name: 'AuthSyncDiagnosticError',
@@ -816,7 +699,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
         verifyWalletInitialized: async (uid) => uid === 'uid_wallet_check_1',
       },
       makeBaseAccount({ id: 'uid_wallet_check_1', email: 'wallet@example.com' }),
-      { fbEmail: 'wallet@example.com' }
+      { authEmail: 'wallet@example.com' }
     );
     expect(okUser.id).toBe('uid_wallet_check_1');
   });

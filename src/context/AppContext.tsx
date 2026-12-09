@@ -29,8 +29,6 @@ import {
   PublishIndividualCardResult,
   StartIndividualTestResult,
   AdminStarDashboardState,
-  IdentityAuditSummary,
-  IdentityConflictInspection,
 } from '../types';
 import type { Session, User as SupabaseAuthUser } from '@supabase/supabase-js';
 import {
@@ -48,7 +46,6 @@ import {
   getCurrentAuthEmail,
   isCurrentAuthEmailVerified,
   isSupabaseUserEmailVerified,
-  getSupabaseAccessToken,
   formatSupabaseError,
   CreateCardDiagnosticException,
   CREATE_CARD_STAGE_LABELS,
@@ -263,8 +260,8 @@ interface AppContextType {
   toggleSound: () => void;
   isAuthModalOpen: boolean;
   setIsAuthModalOpen: (open: boolean) => void;
-  authStep: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'reset_password' | 'identity_recovery';
-  setAuthStep: (step: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'reset_password' | 'identity_recovery') => void;
+  authStep: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'reset_password';
+  setAuthStep: (step: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'reset_password') => void;
   pendingRegisterEmail: string;
   authFeedback: { type: 'info' | 'success' | 'warning' | 'error'; message: string } | null;
   setAuthFeedback: (
@@ -325,7 +322,6 @@ interface AppContextType {
   saveUserProfile: (name: string, avatarDataUrl: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
-  recoverIdentityUsingKey: (recoveryKey: string) => Promise<boolean>;
 
   publishIndividualCard: (data: {
     appIcon: string;
@@ -365,8 +361,6 @@ interface AppContextType {
     delta: number,
     reason: string
   ) => Promise<UserWallet>;
-  adminAuditIdentityAndStorageSummary: () => Promise<IdentityAuditSummary>;
-  adminInspectIdentityConflicts: () => Promise<IdentityConflictInspection>;
 
   findCardByLocalLinkOrCode: (linkOrCode: string) => TestCard | undefined;
   toggleCardStatus: (cardId: string) => Promise<void>;
@@ -421,7 +415,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Modals state
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [authStep, setAuthStep] = useState<
-    'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'reset_password' | 'identity_recovery'
+    'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'reset_password'
   >('login');
   const [pendingRegisterEmail, setPendingRegisterEmail] = useState<string>('');
   const [authFeedback, setAuthFeedback] = useState<{
@@ -737,10 +731,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           clearAppImageCaches();
           await syncSupabaseRealtimeAuth({ clear: true });
           if (cancelled || gen !== authGenRef.current) return;
+          await supabaseAuthService.logout().catch(() => {});
           setCurrentUser(null);
           setNotifications([]);
           setAuthFeedback({ type: 'error', message: msg });
-          setAuthStep('identity_recovery');
+          setAuthStep('login');
           setIsAuthModalOpen(true);
           addToast('تعارض في هوية الحساب', msg, 'error');
           return;
@@ -1527,9 +1522,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearSignedUrlCache();
         clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
+        await supabaseAuthService.logout().catch(() => {});
         setCurrentUser(null);
         setAuthFeedback({ type: 'error', message: msg });
-        setAuthStep('identity_recovery');
+        setAuthStep('login');
         setIsAuthModalOpen(true);
         addToast('تعارض في هوية الحساب', msg, 'error');
         return false;
@@ -1610,9 +1606,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearSignedUrlCache();
         clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
+        await supabaseAuthService.logout().catch(() => {});
         setCurrentUser(null);
         setAuthFeedback({ type: 'error', message: msg });
-        setAuthStep('identity_recovery');
+        setAuthStep('login');
         setIsAuthModalOpen(true);
         addToast('تعارض في هوية الحساب', msg, 'error');
         return false;
@@ -1671,9 +1668,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearSignedUrlCache();
         clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
+        await supabaseAuthService.logout().catch(() => {});
         setCurrentUser(null);
         setAuthFeedback({ type: 'error', message: msg });
-        setAuthStep('identity_recovery');
+        setAuthStep('login');
         setIsAuthModalOpen(true);
         addToast('تعارض في هوية الحساب', msg, 'error');
         return false;
@@ -1847,7 +1845,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         stage: 'validation',
         stageLabel: CREATE_CARD_STAGE_LABELS.validation,
         userMessage: 'يجب تسجيل الدخول وتفعيل البريد الإلكتروني أولاً قبل نشر أي تطبيق.',
-        technicalReason: 'Current Firebase user is missing or email is unverified.',
+        technicalReason: 'Current Supabase Auth user is missing or email is unverified.',
         recommendedAction: 'أكمل تسجيل الدخول وتفعيل البريد الإلكتروني ثم اضغط إعادة المحاولة الآمنة.',
         errorCode: 'AUTH_REQUIRED',
         timestamp: new Date().toISOString(),
@@ -2226,23 +2224,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return updatedWallet;
   };
 
-  const adminAuditIdentityAndStorageSummary = async (): Promise<IdentityAuditSummary> => {
-    if (!isAdmin) {
-      throw new Error('فحص تكامل الهويات والتخزين متاح للأدمن الأعلى فقط.');
-    }
-    return supabaseData.adminAuditIdentityAndStorageSummary();
-  };
-
-  const adminInspectIdentityConflicts = async (): Promise<IdentityConflictInspection> => {
-    if (!isAdmin) {
-      throw new Error('فحص تعارضات الهوية متاح للأدمن الأعلى فقط.');
-    }
-    return supabaseData.adminInspectIdentityConflicts();
-  };
-
-  // ==========================================================================
-  // Cards & Moderation Actions
-  // ==========================================================================
 
   const findCardByLocalLinkOrCode = (linkOrCode: string): TestCard | undefined => {
     if (!linkOrCode) return undefined;
@@ -2599,85 +2580,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return saveAnnouncementMarqueeSettings(DEFAULT_ANNOUNCEMENT_MARQUEE_SETTINGS);
   };
 
-  const recoverIdentityUsingKey = async (recoveryKey: string): Promise<boolean> => {
-    const cleanKey = recoveryKey.trim();
-    if (!cleanKey) {
-      const errMsg = 'يرجى إدخال مفتاح الاسترداد الصحيح.';
-      setAuthFeedback({ type: 'warning', message: errMsg });
-      addToast('مفتاح الاسترداد مطلوب', errMsg, 'warning');
-      return false;
-    }
-
-    if (!getCurrentAuthUid()) {
-      const errMsg = 'يجب تسجيل الدخول بحساب موثق أولاً.';
-      setAuthFeedback({ type: 'error', message: errMsg });
-      addToast('خطأ في المصادقة', errMsg, 'error');
-      return false;
-    }
-
-    try {
-      setAuthFeedback(null);
-      const accessToken = await getSupabaseAccessToken(true);
-      if (!accessToken) {
-        throw new Error('تعذر جلب رمز جلسة المصادقة الحالي.');
-      }
-
-      const { data: sessionRes } = await supabase.auth.getSession();
-      const authUser = sessionRes?.session?.user ?? null;
-      if (!authUser || !isSupabaseUserEmailVerified(authUser)) {
-        throw new Error('يجب أن تكون الجلسة الحالية موثقة ومفعّلة بالبريد الإلكتروني.');
-      }
-
-      const functionUrl = `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/link-identity`;
-      const response = await fetch(functionUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${accessToken}`,
-          ...(supabaseAnonKey ? { 'apikey': supabaseAnonKey } : {}),
-        },
-        body: JSON.stringify({ recovery_key: cleanKey }),
-      });
-
-      const responseData = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const errCode = String(responseData.error || responseData.message || 'IDENTITY_LINK_REJECTED');
-        let userMessage = 'تعذر ربط الهوية باستخدام مفتاح الاسترداد المقدم.';
-        if (errCode.includes('RECOVERY_KEY_INVALID')) {
-          userMessage = 'مفتاح الاسترداد غير صالح أو منتهي الصلاحية أو مستهلك مسبقاً.';
-        } else if (errCode.includes('IDENTITY_MAPPING_CONFLICT')) {
-          userMessage = 'تعارض في ربط الهوية: معرّف الحساب مرتبط مسبقاً بقيد آخر.';
-        } else if (errCode.includes('ADMIN_RECORD_INVALID')) {
-          userMessage = 'سجل المدير المستهدف غير موجود أو غير صالح.';
-        }
-        throw new Error(userMessage);
-      }
-
-      // Success: mapping created. Now re-run sync on current user
-      const synced = await supabaseAuthService.syncVerifiedUser(authUser, DEFAULT_AVATAR);
-      const resolvedEmail = (authUser.email || synced.email || '').trim().toLowerCase();
-      const finalUser: UserAccount = {
-        ...synced,
-        email: synced.email || resolvedEmail,
-      };
-
-      clearUserPreviewCache(finalUser.id);
-      syncedAuthUidRef.current = authUser.id;
-      syncedUserUidRef.current = finalUser.id;
-      await syncSupabaseRealtimeAuth({ expectedUid: authUser.id });
-      setCurrentUser(finalUser);
-      setAuthFeedback({ type: 'success', message: 'تم استعادة وربط هويتك بنجاح ودخول الحساب الأصلي!' });
-      setIsAuthModalOpen(false);
-      addToast('نجاح استعادة الهوية', 'تم ربط الحساب الأصلي واستعادة كافة الصلاحيات بنجاح!', 'success');
-      void refreshIndividualTestingState();
-      return true;
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'تعذر استعادة الهوية باستخدام مفتاح الاسترداد.';
-      setAuthFeedback({ type: 'error', message: msg });
-      addToast('فشل الاسترداد', msg, 'error');
-      return false;
-    }
-  };
 
   return (
     <AppContext.Provider
@@ -2751,7 +2653,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveUserProfile,
         loginWithGoogle,
         logout,
-        recoverIdentityUsingKey,
         publishIndividualCard,
         startTestingApp,
         recordTaskStep,
@@ -2763,8 +2664,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         adminUnfreezeUser,
         adminRestoreCard,
         adminAdjustUserStars,
-        adminAuditIdentityAndStorageSummary,
-        adminInspectIdentityConflicts,
 
         findCardByLocalLinkOrCode,
         toggleCardStatus,

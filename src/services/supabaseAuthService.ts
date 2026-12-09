@@ -133,7 +133,7 @@ export async function syncVerifiedSupabaseUserToAccountsStore(
   const rawOverrideName = (overrideName || '').trim();
   const resolvedName = clampName(rawOverrideName || meta.name || 'مطور TestHub');
 
-  return await supabaseData.syncFirebaseUser(
+  return await supabaseData.syncSupabaseUser(
     {
       id: authUser.id,
       email: rawEmail,
@@ -149,9 +149,9 @@ export async function syncVerifiedSupabaseUserToAccountsStore(
       defaultAvatar,
       overrideName: rawOverrideName ? clampName(rawOverrideName) : undefined,
       overrideAvatar: safeOverrideAvatar,
-      fbDisplayName: meta.name,
-      fbPhotoUrl: meta.avatarUrl,
-      fbEmail: rawEmail,
+      authDisplayName: meta.name,
+      authPhotoUrl: meta.avatarUrl,
+      authEmail: rawEmail,
     }
   );
 }
@@ -304,8 +304,7 @@ export const supabaseAuthService = {
 
     setActiveSupabaseAuthSession(session);
 
-    // Do NOT sign out on IdentityConflictError so the verified Supabase Auth session remains
-    // available for `link-identity` recovery-key submission.
+    // The AppContext clears the session if the authoritative profile RPC reports an identity conflict.
     const synced = await syncVerifiedSupabaseUserToAccountsStore(authUser, defaultAvatar);
     return {
       status: 'verified',

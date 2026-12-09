@@ -64,7 +64,7 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(policySection).not.toContain('individual_proof_attempts');
   });
 
-  it('Migration 030 provisions standalone individual star schema, all 15 RPCs (preserving 026/027 hardenings), grants, and is wired into deploy-admin-supabase.yml', () => {
+  it('Migration 030 preserves the historical individual star schema definition without replaying it during Edge Function deployment', () => {
     const sql = readProjectFile(
       'supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql'
     );
@@ -145,12 +145,9 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(sql).not.toContain('DROP POLICY IF EXISTS testhub_proofs_private_select');
     expect(sql).toContain("NOTIFY pgrst, 'reload schema';");
 
-    expect(workflow).toContain(
-      'supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql'
-    );
-    expect(workflow).toContain(
-      'psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql'
-    );
+    expect(workflow).toContain('No Database Migrations');
+    expect(workflow).not.toContain('20261208000030_testhub_star_dashboard_and_rpcs_sync.sql');
+    expect(workflow).not.toContain('psql -f');
   });
 
   it('Edge Function admin-sync-action enforces native Supabase Auth verification, safe Origin CORS, strict caller resolution without email fallback, recursive Storage cleanup, and Auth Admin sync', () => {
@@ -171,7 +168,9 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
 
     // Strict resolveCallerUser & explicit diagnostic codes (no email-only lookup fallback)
     expect(fn).toContain('async function resolveCallerUser(');
-    expect(fn).toContain('.from("user_identity_mappings")');
+    expect(fn).toContain('.eq("id", rawUid)');
+    expect(fn).not.toContain('user_identity_mappings');
+    expect(fn).not.toContain('firebase_uid');
     expect(fn).toContain('CALLER_EMAIL_MISMATCH');
     expect(fn).toContain('CALLER_NOT_FOUND');
     expect(fn).toContain('CALLER_NOT_ADMIN');
@@ -214,8 +213,6 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(svc).toContain("'admin_update_card_status_atomic'");
     expect(svc).toContain('proof_storage_paths');
     expect(svc).toContain("deleteImageFromStorage(p, 'proofs')");
-    expect(svc).toContain("supabase.rpc('admin_audit_identity_and_storage_summary')");
-    expect(svc).toContain("supabase.rpc('admin_inspect_identity_conflicts')");
   });
 
   it('formatSupabaseError preserves explicit admin-sync-action error codes instead of masking them as RLS errors', () => {
@@ -252,27 +249,25 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(modal).toContain('تأكيد إزالة الأدمن');
   });
 
-  it('AdminStarsManagementTab renders activeTasks, transactions, auditLogs, and identity/storage integrity audit diagnostics inside deleted_and_logs', () => {
+  it('AdminStarsManagementTab uses the live admin star dashboard for deleted cards and audit logs', () => {
     const tab = readProjectFile('src/components/modals/admin/AdminStarsManagementTab.tsx');
 
     expect(tab).toContain("subTab === 'deleted_and_logs'");
     expect(tab).toContain('dashboard?.activeTasks');
     expect(tab).toContain('dashboard?.auditLogs');
     expect(tab).toContain('dashboard?.transactions');
-    expect(tab).toContain('adminAuditIdentityAndStorageSummary');
-    expect(tab).toContain('adminInspectIdentityConflicts');
-    expect(tab).toContain('فحص تكامل الهويات والتخزين السحابي');
-    expect(tab).toContain('has_idx_users_email_unique');
-    expect(tab).toContain('backup_schema_ready');
+    expect(tab).toContain('ملخص حالة نظام النجوم المباشر');
+    expect(tab).not.toContain('adminAuditIdentityAndStorageSummary');
+    expect(tab).not.toContain('adminInspectIdentityConflicts');
   });
 
-  it('AppContext exposes identity & storage audit functions and refreshes individual testing state after user deletion', () => {
+  it('AppContext does not expose removed identity-map diagnostics and refreshes individual testing state after user deletion', () => {
     const ctx = readProjectFile('src/context/AppContext.tsx');
 
-    expect(ctx).toContain('IdentityAuditSummary');
-    expect(ctx).toContain('IdentityConflictInspection');
-    expect(ctx).toContain('adminAuditIdentityAndStorageSummary');
-    expect(ctx).toContain('adminInspectIdentityConflicts');
+    expect(ctx).not.toContain('IdentityAuditSummary');
+    expect(ctx).not.toContain('IdentityConflictInspection');
+    expect(ctx).not.toContain('adminAuditIdentityAndStorageSummary');
+    expect(ctx).not.toContain('adminInspectIdentityConflicts');
     expect(ctx).toContain('void refreshIndividualTestingState();');
   });
 
@@ -289,7 +284,7 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(noDetails).toBe('تم رفض العملية وفق سياسات الأمان (RLS / Storage Policy).');
   });
 
-  it('Migration 031 purges legacy group tables/functions, secures all 14 Star/Admin RPCs, removes is_group_only from cards RLS, and updates deploy-admin-supabase.yml', () => {
+  it('Migration 031 remains historical schema documentation and is not replayed by the Edge Function deployment workflow', () => {
     const sql = readProjectFile(
       'supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql'
     );
@@ -363,12 +358,9 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(rlsSection).toContain('CREATE POLICY testhub_proofs_private_delete ON storage.objects');
     expect(sql).toContain("NOTIFY pgrst, 'reload schema';");
 
-    expect(workflow).toContain(
-      'supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql'
-    );
-    expect(workflow).toContain(
-      'psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql'
-    );
+    expect(workflow).toContain('No Database Migrations');
+    expect(workflow).not.toContain('20261208000031_testhub_pure_star_security_and_cleanup.sql');
+    expect(workflow).not.toContain('psql -f');
   });
 
   it('UI startTestingApp, recordTaskStep, TestCardGrid, and AppTestingWorkspaceModal prevent silent failures and keep testing links hydrated safely', () => {

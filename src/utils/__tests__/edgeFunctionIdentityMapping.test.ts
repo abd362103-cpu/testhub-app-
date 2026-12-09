@@ -8,31 +8,25 @@ function readProjectFile(relPath: string): string {
   return fs.readFileSync(path.resolve(ROOT, relPath), 'utf8');
 }
 
-describe('Edge Function link-identity & Storage/Client Security Invariants', () => {
-  it('enforces native Supabase Auth JWT verification without Firebase Admin or unauthenticated fallback and restricts CORS', () => {
-    const edgeFn = readProjectFile('supabase/functions/link-identity/index.ts');
+describe('Native Supabase Edge Function & Storage/Client Security Invariants', () => {
+  it('uses native Supabase Auth for admin caller verification and has no legacy identity-linking endpoint', () => {
+    const edgeFn = readProjectFile('supabase/functions/admin-sync-action/index.ts');
+    const deployWorkflow = readProjectFile('.github/workflows/deploy-admin-supabase.yml');
 
-    // Must verify Supabase Auth session server-side via service_role client
     expect(edgeFn).toContain('supabaseAdmin.auth.getUser(accessToken)');
     expect(edgeFn).not.toContain('firebase-admin');
-    expect(edgeFn).not.toContain('admin.auth().verifyIdToken');
-
-    // Must NOT permit wildcard CORS
+    expect(edgeFn).not.toContain('user_identity_mappings');
+    expect(edgeFn).not.toContain('firebase_uid');
+    expect(edgeFn).toContain('authUser.is_anonymous');
+    expect(edgeFn).toContain('Boolean(authUser?.email_confirmed_at)');
+    expect(edgeFn).toContain('.eq("id", rawUid)');
     expect(edgeFn).not.toContain('"Access-Control-Allow-Origin": "*"');
     expect(edgeFn).toContain('ALLOWED_ORIGINS');
 
-    // Must reject anonymous / unverified callers and validate recovery_key bounds
-    expect(edgeFn).toContain('authUser.is_anonymous');
-    expect(edgeFn).toContain('authUser.app_metadata?.provider === "anonymous"');
-    expect(edgeFn).toContain('Boolean(authUser.email_confirmed_at)');
-    expect(edgeFn).toContain('recoveryKey.length < 16');
-
-    // Must NEVER trust client-supplied UID or target_user_id or fall back to email-only linking
-    expect(edgeFn).toContain('supabaseAdmin.rpc("secure_link_admin_identity"');
-    expect(edgeFn).toContain('p_firebase_uid: newAuthUid');
-    expect(edgeFn).not.toMatch(/body\.target_user_id|target_user_id\s*:/);
-    expect(edgeFn).not.toContain('admin_link_identity');
-    expect(edgeFn).not.toContain('abd362103@gmail.com');
+    expect(fs.existsSync(path.resolve(ROOT, 'supabase/functions/link-identity/index.ts'))).toBe(false);
+    expect(deployWorkflow).toContain('supabase functions deploy admin-sync-action');
+    expect(deployWorkflow).not.toContain('--no-verify-jwt');
+    expect(deployWorkflow).not.toMatch(/psql .*supabase\/migrations/i);
   });
 
   it('prevents unauthenticated public project ZIP archive exposure and client-side Firestore/secret leaks', () => {
@@ -53,13 +47,17 @@ describe('Edge Function link-identity & Storage/Client Security Invariants', () 
     expect(supabaseClient).not.toContain('SERVICE_ROLE');
   });
 
-  it('harmonizes upload path resolution and realtime auth UID handling for mapped accounts', () => {
+  it('keeps user storage paths and realtime identity bound to the exact native Supabase UID', () => {
     const imageService = readProjectFile('src/services/imageService.ts');
     expect(imageService).toContain('getEffectiveSessionUserId');
     expect(imageService).toContain('isCurrentEffectiveUserId');
 
+    const supabaseClient = readProjectFile('src/services/supabase.ts');
+    expect(supabaseClient).toContain('cleanAuth !== cleanDb');
+
     const appContext = readProjectFile('src/context/AppContext.tsx');
     expect(appContext).toContain('syncedAuthUidRef');
     expect(appContext).toContain('getEffectiveSessionUserId');
+    expect(appContext).not.toContain('identity_recovery');
   });
 });

@@ -20,7 +20,7 @@ const supabaseAuthMocks = vi.hoisted(() => {
 });
 
 const supabaseDataMocks = vi.hoisted(() => ({
-  syncFirebaseUser: vi.fn(),
+  syncSupabaseUser: vi.fn(),
   getUserProfile: vi.fn(),
   updateUserProfile: vi.fn(),
   fetchAllUsers: vi.fn(),
@@ -145,7 +145,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
 
     expect(res).toEqual({ status: 'verification_required', email: 'newdev@example.com' });
     expect(supabaseAuthMocks.signOut).toHaveBeenCalledWith({ scope: 'local' });
-    expect(supabaseDataMocks.syncFirebaseUser).not.toHaveBeenCalled();
+    expect(supabaseDataMocks.syncSupabaseUser).not.toHaveBeenCalled();
     expect(getCurrentAuthUid()).toBeNull();
 
     // Duplicate email with empty identities array (Confirm Email anti-enumeration behavior)
@@ -199,13 +199,13 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
       data: { session: { access_token: makeJwt({ sub: verifiedUser.id, role: 'authenticated' }), user: verifiedUser } },
       error: null,
     });
-    supabaseDataMocks.syncFirebaseUser.mockResolvedValueOnce(account);
+    supabaseDataMocks.syncSupabaseUser.mockResolvedValueOnce(account);
 
     const alreadyRes = await supabaseAuthService.resendVerificationEmail({
       email: 'confirmed@example.com',
     });
     expect(alreadyRes).toEqual({ status: 'already_verified', user: account });
-    expect(supabaseDataMocks.syncFirebaseUser).toHaveBeenCalledTimes(1);
+    expect(supabaseDataMocks.syncSupabaseUser).toHaveBeenCalledTimes(1);
   });
 
   it('blocks unconfirmed email login, syncs confirmed login, and preserves session on IdentityConflictError', async () => {
@@ -222,9 +222,9 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
       status: 'verification_required',
       email: 'pending@example.com',
     });
-    expect(supabaseDataMocks.syncFirebaseUser).not.toHaveBeenCalled();
+    expect(supabaseDataMocks.syncSupabaseUser).not.toHaveBeenCalled();
 
-    // Confirmed login triggering IdentityConflictError MUST keep session alive for link-identity
+    // AuthService surfaces IdentityConflictError; AppContext is responsible for clearing the rejected session
     const conflictUid = '44444444-4444-4444-8444-444444444444';
     const conflictSession = {
       access_token: makeJwt({ sub: conflictUid, role: 'authenticated', email: 'abd362103@gmail.com' }),
@@ -241,7 +241,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
       data: { user: conflictSession.user, session: conflictSession },
       error: null,
     });
-    supabaseDataMocks.syncFirebaseUser.mockRejectedValueOnce(
+    supabaseDataMocks.syncSupabaseUser.mockRejectedValueOnce(
       new IdentityConflictError('IDENTITY_EMAIL_CONFLICT', 'Email belongs to existing UID')
     );
 
@@ -302,7 +302,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
     // Valid Google OAuth user metadata extraction
     const googleUid = '77777777-7777-4777-8777-777777777777';
     const googleAcc = makeAccount(googleUid, 'googleuser@example.com', 'Google Dev');
-    supabaseDataMocks.syncFirebaseUser.mockResolvedValueOnce(googleAcc);
+    supabaseDataMocks.syncSupabaseUser.mockResolvedValueOnce(googleAcc);
 
     const synced = await syncVerifiedSupabaseUserToAccountsStore({
       id: googleUid,
@@ -319,7 +319,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
     } as any);
 
     expect(synced).toEqual(googleAcc);
-    expect(supabaseDataMocks.syncFirebaseUser).toHaveBeenCalledWith(
+    expect(supabaseDataMocks.syncSupabaseUser).toHaveBeenCalledWith(
       expect.objectContaining({
         id: googleUid,
         email: 'googleuser@example.com',
@@ -328,9 +328,9 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
         isEmailVerified: true,
       }),
       expect.objectContaining({
-        fbDisplayName: 'Google Dev',
-        fbPhotoUrl: 'https://lh3.googleusercontent.com/a/photo.jpg',
-        fbEmail: 'googleuser@example.com',
+        authDisplayName: 'Google Dev',
+        authPhotoUrl: 'https://lh3.googleusercontent.com/a/photo.jpg',
+        authEmail: 'googleuser@example.com',
       })
     );
   });
@@ -414,7 +414,7 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
     expect(badRoleRt).toEqual({
       authenticated: false,
       uid: rtUid,
-      reason: 'missing_authenticated_role_claim',
+      reason: 'invalid_supabase_auth_role_or_audience',
     });
     expect(setAuthSpy).not.toHaveBeenCalledWith(anonRoleJwt);
 
@@ -448,38 +448,17 @@ describe('Native Supabase Auth Flows & Phase 1 Transition Verification', () => {
     setAuthSpy.mockRestore();
   });
 
-  it('Migration 034 preserves firebase_uid(), enforces authoritative auth.users verification, removes email auto-bridging, protects primary admin/anon tables, and is registered in CI workflow', () => {
-    const sql = readProjectFile(
-      'supabase/migrations/20261210000034_testhub_supabase_native_auth_transition.sql'
-    );
+  it('keeps the admin Edge Function deployment isolated from production SQL migrations', () => {
     const workflow = readProjectFile('.github/workflows/deploy-admin-supabase.yml');
-
-    // Preserves public.firebase_uid() cleanly without DROP FUNCTION
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.firebase_uid()');
-    expect(sql).not.toContain('DROP FUNCTION IF EXISTS public.firebase_uid');
-
-    // Adds authoritative auth.users check
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.is_auth_email_verified()');
-    expect(sql).toContain('FROM auth.users au');
-    expect(sql).toContain('au.email_confirmed_at IS NOT NULL');
-
-    // Removes email-only auto-bridging completely and fails closed with IDENTITY_EMAIL_CONFLICT
-    const sqlNoComments = sql.replace(/^\s*--.*$/gm, '');
-    expect(sqlNoComments).not.toContain('verified_jwt_auto_bridge');
-    expect(sql).toContain('IDENTITY_EMAIL_CONFLICT');
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.sync_verified_user_profile_atomic(');
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.reconcile_firebase_uid_by_verified_email()');
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.publish_individual_card_atomic(');
-    expect(sql).toContain('CREATE OR REPLACE FUNCTION public.get_auth_context_diagnostics()');
-    expect(sql).toContain("'auth_provider_mode', 'supabase_native'");
-
-    // Keeps anon revoked on sensitive tables
-    expect(sql).toContain('REVOKE ALL ON TABLE public.users FROM PUBLIC, anon;');
-    expect(sql).toContain('REVOKE ALL ON TABLE public.user_wallets FROM PUBLIC, anon;');
-    expect(sql).toContain("NOTIFY pgrst, 'reload schema';");
-
-    expect(workflow).toContain(
+    const migrationPath = path.resolve(
+      process.cwd(),
       'supabase/migrations/20261210000034_testhub_supabase_native_auth_transition.sql'
     );
+
+    expect(fs.existsSync(migrationPath)).toBe(false);
+    expect(workflow).toContain('Deploy Admin Sync Edge Function (No Database Migrations)');
+    expect(workflow).toContain('Deploy admin-sync-action only (no SQL changes)');
+    expect(workflow).not.toMatch(/psql .*supabase\/migrations/i);
+    expect(workflow).not.toContain('20261210000034');
   });
 });

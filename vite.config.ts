@@ -104,11 +104,6 @@ export default defineConfig(({ mode }) => {
                 priority: 30,
               },
               {
-                name: 'vendor-firebase',
-                test: /node_modules[\\/](firebase|@firebase)[\\/]/,
-                priority: 25,
-              },
-              {
                 name: 'vendor-supabase',
                 test: /node_modules[\\/]@supabase[\\/]/,
                 priority: 20,

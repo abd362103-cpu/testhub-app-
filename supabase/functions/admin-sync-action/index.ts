@@ -4,7 +4,7 @@
 // ============================================================================
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.8";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.119.0";
 
 const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim();
 const supabaseServiceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
@@ -45,7 +45,6 @@ function isTrustedAppOrigin(origin: string): boolean {
       host === "127.0.0.1" ||
       host.endsWith(".run.app") ||
       host.endsWith(".web.app") ||
-      host.endsWith(".firebaseapp.com") ||
       host.endsWith(".vercel.app")
     );
   } catch {
@@ -257,40 +256,22 @@ async function resolveCallerUser(authUser: VerifiedAuthUser): Promise<{
   const selectCols =
     "id, email, is_admin, is_banned, is_restricted, is_email_verified, staff_role, staff_permissions";
 
-  // 1. Strict lookup via user_identity_mappings (explicitly linked identities only)
-  const { data: mappingRow } = await supabaseAdmin
-    .from("user_identity_mappings")
-    .select("user_id")
-    .eq("firebase_uid", rawUid)
-    .maybeSingle();
-
-  if (mappingRow?.user_id) {
-    const mappedId = String(mappingRow.user_id).trim();
-    const { data: mappedUser } = await supabaseAdmin
-      .from("users")
-      .select(selectCols)
-      .eq("id", mappedId)
-      .maybeSingle();
-    if (mappedUser) {
-      const rowEmail = String(mappedUser.email || "").trim().toLowerCase();
-      if (rowEmail && rowEmail !== tokenEmail) {
-        return {
-          user: null,
-          resolvedCallerId: String(mappedUser.id),
-          errorCode: "CALLER_EMAIL_MISMATCH",
-          errorMessage: "CALLER_EMAIL_MISMATCH: البريد الإلكتروني للجلسة لا يطابق السجل المربوط.",
-        };
-      }
-      return { user: mappedUser as CallerUserRow, resolvedCallerId: String(mappedUser.id) };
-    }
-  }
-
-  // 2. Direct match on public.users.id = rawUid (NEVER fall back to unmapped email lookup!)
-  const { data: directUser } = await supabaseAdmin
+  // Native Supabase Auth: the database profile ID must equal auth.users.id.
+  // Never resolve an administrative caller through email or a legacy identity map.
+  const { data: directUser, error: directError } = await supabaseAdmin
     .from("users")
     .select(selectCols)
     .eq("id", rawUid)
     .maybeSingle();
+
+  if (directError) {
+    return {
+      user: null,
+      resolvedCallerId: rawUid,
+      errorCode: "CALLER_LOOKUP_FAILED",
+      errorMessage: "CALLER_LOOKUP_FAILED: تعذر التحقق من ملف الحساب في قاعدة البيانات.",
+    };
+  }
 
   if (directUser) {
     const rowEmail = String(directUser.email || "").trim().toLowerCase();
@@ -309,8 +290,7 @@ async function resolveCallerUser(authUser: VerifiedAuthUser): Promise<{
     user: null,
     resolvedCallerId: rawUid,
     errorCode: "CALLER_NOT_FOUND",
-    errorMessage:
-      `CALLER_NOT_FOUND: لم يتم العثور على سجل الحساب المنفذ (${rawUid}) في public.users أو user_identity_mappings.`,
+    errorMessage: "CALLER_NOT_FOUND: لم يتم العثور على ملف الحساب المطابق لمعرّف Supabase Auth الحالي.",
   };
 }
 
@@ -490,10 +470,7 @@ serve(async (req) => {
         );
       }
 
-      const mappedUids: string[] = Array.isArray(rpcData.firebase_uids)
-        ? rpcData.firebase_uids.map((u: unknown) => String(u || "").trim()).filter(Boolean)
-        : [targetUserId];
-      const allCleanupUids = Array.from(new Set([targetUserId, ...mappedUids]));
+      const allCleanupUids = [targetUserId];
 
       const removedPublicManifest = await removeStorageManifest(
         "public-assets",
@@ -626,10 +603,7 @@ serve(async (req) => {
             : "";
 
       if (nextIsBanned !== null && targetEmail !== "abd362103@gmail.com") {
-        const mappedUids: string[] = Array.isArray(rpcData.firebase_uids)
-          ? rpcData.firebase_uids.map((u: unknown) => String(u || "").trim()).filter(Boolean)
-          : [targetUserId];
-        const allTargetUids = Array.from(new Set([targetUserId, ...mappedUids]));
+        const allTargetUids = [targetUserId];
 
         for (const uid of allTargetUids) {
           if (!isUuid(uid)) continue;
