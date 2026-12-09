@@ -252,27 +252,25 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(modal).toContain('تأكيد إزالة الأدمن');
   });
 
-  it('AdminStarsManagementTab renders activeTasks, transactions, auditLogs, and identity/storage integrity audit diagnostics inside deleted_and_logs', () => {
+  it('AdminStarsManagementTab uses the live admin star dashboard for deleted cards and audit logs', () => {
     const tab = readProjectFile('src/components/modals/admin/AdminStarsManagementTab.tsx');
 
     expect(tab).toContain("subTab === 'deleted_and_logs'");
     expect(tab).toContain('dashboard?.activeTasks');
     expect(tab).toContain('dashboard?.auditLogs');
     expect(tab).toContain('dashboard?.transactions');
-    expect(tab).toContain('adminAuditIdentityAndStorageSummary');
-    expect(tab).toContain('adminInspectIdentityConflicts');
-    expect(tab).toContain('فحص تكامل الهويات والتخزين السحابي');
-    expect(tab).toContain('has_idx_users_email_unique');
-    expect(tab).toContain('backup_schema_ready');
+    expect(tab).toContain('ملخص حالة نظام النجوم المباشر');
+    expect(tab).not.toContain('adminAuditIdentityAndStorageSummary');
+    expect(tab).not.toContain('adminInspectIdentityConflicts');
   });
 
-  it('AppContext exposes identity & storage audit functions and refreshes individual testing state after user deletion', () => {
+  it('AppContext does not expose removed identity-map diagnostics and refreshes individual testing state after user deletion', () => {
     const ctx = readProjectFile('src/context/AppContext.tsx');
 
-    expect(ctx).toContain('IdentityAuditSummary');
-    expect(ctx).toContain('IdentityConflictInspection');
-    expect(ctx).toContain('adminAuditIdentityAndStorageSummary');
-    expect(ctx).toContain('adminInspectIdentityConflicts');
+    expect(ctx).not.toContain('IdentityAuditSummary');
+    expect(ctx).not.toContain('IdentityConflictInspection');
+    expect(ctx).not.toContain('adminAuditIdentityAndStorageSummary');
+    expect(ctx).not.toContain('adminInspectIdentityConflicts');
     expect(ctx).toContain('void refreshIndividualTestingState();');
   });
 
