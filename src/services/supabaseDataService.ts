@@ -620,7 +620,7 @@ export async function resolveAndSyncUserIdentity(
   );
   const combinedLower = `${errCode} ${rawMsg}`.toLowerCase();
 
-  if (THIRD_PARTY_AUTH_SYNC_REGEX.test(combinedLower)) {
+  if (SUPABASE_JWT_REJECTION_REGEX.test(combinedLower)) {
     throw new AuthSyncDiagnosticError({
       stage: 'supabase_auth',
       code: errCode || 'SUPABASE_AUTH_TOKEN_REJECTED',
