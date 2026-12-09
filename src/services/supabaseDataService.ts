@@ -504,7 +504,6 @@ export interface SyncUserIdentityDeps {
     payload: ReturnType<typeof buildSafeSelfProfileUpdatePayload>
   ) => Promise<{ data: any; error: any }>;
   insertUser?: (row: Record<string, any>) => Promise<{ data: any; error: any }>;
-  verifyMappedIdentity?: (fbUid: string, resolvedUserId: string) => Promise<boolean>;
   verifyWalletInitialized?: (resolvedUserId: string) => Promise<boolean>;
 }
 
@@ -518,38 +517,38 @@ export async function resolveAndSyncUserIdentity(
     defaultAvatar?: string;
     overrideName?: string;
     overrideAvatar?: string;
-    fbDisplayName?: string;
-    fbPhotoUrl?: string;
-    fbEmail?: string;
+    authDisplayName?: string;
+    authPhotoUrl?: string;
+    authEmail?: string;
   }
 ): Promise<UserAccount> {
   const cleanUid = (account.id || '').trim();
   if (!cleanUid) {
     throw new AuthSyncDiagnosticError({
-      stage: 'firebase_auth',
-      code: 'MISSING_FIREBASE_UID',
-      userMessage: 'معرّف Firebase UID مفقود ولا يمكن مزامنة الحساب بدونه.',
+      stage: 'supabase_auth',
+      code: 'MISSING_SUPABASE_UID',
+      userMessage: 'معرّف جلسة Supabase Auth مفقود ولا يمكن مزامنة الحساب بدونه.',
     });
   }
 
   if (!account.isEmailVerified) {
     throw new AuthSyncDiagnosticError({
-      stage: 'firebase_auth',
+      stage: 'supabase_auth',
       code: 'EMAIL_VERIFICATION_REQUIRED',
       userMessage: 'يجب تأكيد البريد الإلكتروني أولاً قبل مزامنة الحساب.',
     });
   }
 
-  const rawEmail = (hints?.fbEmail || account.email || '').trim().slice(0, 254);
+  const rawEmail = (hints?.authEmail || account.email || '').trim().slice(0, 254);
   if (
     !rawEmail ||
     rawEmail.toLowerCase() === 'developer@testhub.local' ||
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)
   ) {
     throw new AuthSyncDiagnosticError({
-      stage: 'firebase_auth',
-      code: 'INVALID_FIREBASE_EMAIL',
-      userMessage: 'تعذر التحقق من بريد إلكتروني صالح وموثق لحساب Firebase الحالي.',
+      stage: 'supabase_auth',
+      code: 'INVALID_SUPABASE_EMAIL',
+      userMessage: 'تعذر التحقق من بريد إلكتروني صالح وموثق لحساب Supabase الحالي.',
     });
   }
   const normalizedEmail = rawEmail.toLowerCase();
@@ -560,8 +559,8 @@ export async function resolveAndSyncUserIdentity(
       ? hints.overrideAvatar.trim().slice(0, 2048)
       : undefined;
   const safeFbAvatar =
-    hints?.fbPhotoUrl && isValidPersistedImageUrl(hints.fbPhotoUrl)
-      ? hints.fbPhotoUrl.trim().slice(0, 2048)
+    hints?.authPhotoUrl && isValidPersistedImageUrl(hints.authPhotoUrl)
+      ? hints.authPhotoUrl.trim().slice(0, 2048)
       : undefined;
   const rawAccountAvatar =
     !hints && isValidPersistedImageUrl(account.avatarUrl)
@@ -569,7 +568,7 @@ export async function resolveAndSyncUserIdentity(
       : undefined;
 
   const rpcNameCandidate =
-    (hints?.overrideName || hints?.fbDisplayName || account.name || '').trim().slice(0, 100) || null;
+    (hints?.overrideName || hints?.authDisplayName || account.name || '').trim().slice(0, 100) || null;
   const rawRpcAvatar = safeOverrideAvatar || safeFbAvatar || rawAccountAvatar || null;
   const rpcAvatarCandidate =
     rawRpcAvatar && rawRpcAvatar !== defaultAvatar ? rawRpcAvatar : null;
@@ -598,7 +597,7 @@ export async function resolveAndSyncUserIdentity(
       if (!mappingVerified) {
         throw new IdentityConflictError(
           normalizedEmail,
-          'تعارض في هوية الحساب: معرّف السجل المرجع من قاعدة البيانات لا يطابق معرّف Firebase UID الحالي دون ربط هوية موثق.'
+          'تعارض في هوية الحساب: معرّف السجل المرجع من قاعدة البيانات لا يطابق معرّف Supabase Auth UID الحالي دون ربط هوية موثق.'
         );
       }
     }
@@ -633,7 +632,7 @@ export async function resolveAndSyncUserIdentity(
       stage: 'supabase_third_party_auth',
       code: errCode || 'SUPABASE_THIRD_PARTY_AUTH_ERROR',
       userMessage:
-        'رفض خادم Supabase رمز مصادقة Firebase في مرحلة Third-Party Auth. تأكد من تفعيل مزوّد Firebase لمشروع testhub-50e79 في Supabase.',
+        'رفض خادم Supabase رمز مصادقة Supabase غير صالح. تحقق من صلاحية الجلسة ثم أعد تسجيل الدخول.',
       technicalReason: rawMsg || errCode || 'JWT rejected by Supabase Third-Party Auth',
     });
   }
@@ -646,7 +645,7 @@ export async function resolveAndSyncUserIdentity(
       stage: 'rpc_sync_user',
       code: errCode || 'AUTH_ROLE_NOT_AUTHENTICATED',
       userMessage:
-        'تم رفض مزامنة الحساب لأن جلسة الطلب داخل Supabase ليست بصلاحية authenticated. تحقق من Custom Claims ثم أعد تسجيل الدخول.',
+        'تم رفض مزامنة الحساب لأن جلسة Supabase غير مصادق عليها. أعد تسجيل الدخول ثم حاول مجدداً.',
       technicalReason: rawMsg,
     });
   }
@@ -1090,7 +1089,7 @@ export class SupabaseDataService {
   }
 
   // ==========================================================================
-  // Users & Strict Firebase UID Identity Synchronization
+  // Users & Native Supabase Auth Identity Synchronization
   // ==========================================================================
 
   public async syncSupabaseUser(
@@ -1099,23 +1098,23 @@ export class SupabaseDataService {
       defaultAvatar?: string;
       overrideName?: string;
       overrideAvatar?: string;
-      fbDisplayName?: string;
-      fbPhotoUrl?: string;
-      fbEmail?: string;
+      authDisplayName?: string;
+      authPhotoUrl?: string;
+      authEmail?: string;
     }
   ): Promise<UserAccount> {
-    return this.syncFirebaseUser(account, hints);
+    return this.syncSupabaseUser(account, hints);
   }
 
-  public async syncFirebaseUser(
+  public async syncSupabaseUser(
     account: UserAccount,
     hints?: {
       defaultAvatar?: string;
       overrideName?: string;
       overrideAvatar?: string;
-      fbDisplayName?: string;
-      fbPhotoUrl?: string;
-      fbEmail?: string;
+      authDisplayName?: string;
+      authPhotoUrl?: string;
+      authEmail?: string;
     }
   ): Promise<UserAccount> {
     this.assertAuthenticatedSession('مزامنة بيانات الحساب');
@@ -1138,7 +1137,7 @@ export class SupabaseDataService {
         }
 
         try {
-          return await this.performSyncFirebaseUser(account, hints);
+          return await this.performSyncSupabaseUser(account, hints);
         } catch (err) {
           lastError = err;
           if (
@@ -1168,15 +1167,15 @@ export class SupabaseDataService {
     }
   }
 
-  private async performSyncFirebaseUser(
+  private async performSyncSupabaseUser(
     account: UserAccount,
     hints?: {
       defaultAvatar?: string;
       overrideName?: string;
       overrideAvatar?: string;
-      fbDisplayName?: string;
-      fbPhotoUrl?: string;
-      fbEmail?: string;
+      authDisplayName?: string;
+      authPhotoUrl?: string;
+      authEmail?: string;
     }
   ): Promise<UserAccount> {
     const synced = await resolveAndSyncUserIdentity(
@@ -1186,20 +1185,6 @@ export class SupabaseDataService {
             p_name: params.name,
             p_avatar_url: params.avatarUrl,
           }),
-        verifyMappedIdentity: async (fbUid, resolvedUserId) => {
-          const { data, error } = await supabase
-            .from('user_identity_mappings')
-            .select('firebase_uid, user_id')
-            .eq('firebase_uid', fbUid)
-            .eq('user_id', resolvedUserId)
-            .maybeSingle();
-          return Boolean(
-            !error &&
-              data &&
-              String(data.firebase_uid || '').trim() === fbUid &&
-              String(data.user_id || '').trim() === resolvedUserId
-          );
-        },
         verifyWalletInitialized: async (resolvedUserId) => {
           const { data, error } = await supabase
             .from('user_wallets')
@@ -1785,7 +1770,7 @@ export class SupabaseDataService {
       }
       this.upsertUserCache(synced);
     } else {
-      synced = await this.syncFirebaseUser(
+      synced = await this.syncSupabaseUser(
         {
           id: userId,
           email: resolvedEmail,
@@ -1797,7 +1782,7 @@ export class SupabaseDataService {
         {
           overrideName: name,
           overrideAvatar: validatedAvatar,
-          fbEmail: resolvedEmail,
+          authEmail: resolvedEmail,
         }
       );
     }
