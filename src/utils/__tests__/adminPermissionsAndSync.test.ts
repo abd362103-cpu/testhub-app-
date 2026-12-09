@@ -64,7 +64,7 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(policySection).not.toContain('individual_proof_attempts');
   });
 
-  it('Migration 030 provisions standalone individual star schema, all 15 RPCs (preserving 026/027 hardenings), grants, and is wired into deploy-admin-supabase.yml', () => {
+  it('Migration 030 preserves the historical individual star schema definition without replaying it during Edge Function deployment', () => {
     const sql = readProjectFile(
       'supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql'
     );
@@ -145,12 +145,9 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(sql).not.toContain('DROP POLICY IF EXISTS testhub_proofs_private_select');
     expect(sql).toContain("NOTIFY pgrst, 'reload schema';");
 
-    expect(workflow).toContain(
-      'supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql'
-    );
-    expect(workflow).toContain(
-      'psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000030_testhub_star_dashboard_and_rpcs_sync.sql'
-    );
+    expect(workflow).toContain('No Database Migrations');
+    expect(workflow).not.toContain('20261208000030_testhub_star_dashboard_and_rpcs_sync.sql');
+    expect(workflow).not.toContain('psql -f');
   });
 
   it('Edge Function admin-sync-action enforces native Supabase Auth verification, safe Origin CORS, strict caller resolution without email fallback, recursive Storage cleanup, and Auth Admin sync', () => {
@@ -285,7 +282,7 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(noDetails).toBe('تم رفض العملية وفق سياسات الأمان (RLS / Storage Policy).');
   });
 
-  it('Migration 031 purges legacy group tables/functions, secures all 14 Star/Admin RPCs, removes is_group_only from cards RLS, and updates deploy-admin-supabase.yml', () => {
+  it('Migration 031 remains historical schema documentation and is not replayed by the Edge Function deployment workflow', () => {
     const sql = readProjectFile(
       'supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql'
     );
@@ -359,12 +356,9 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(rlsSection).toContain('CREATE POLICY testhub_proofs_private_delete ON storage.objects');
     expect(sql).toContain("NOTIFY pgrst, 'reload schema';");
 
-    expect(workflow).toContain(
-      'supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql'
-    );
-    expect(workflow).toContain(
-      'psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -f supabase/migrations/20261208000031_testhub_pure_star_security_and_cleanup.sql'
-    );
+    expect(workflow).toContain('No Database Migrations');
+    expect(workflow).not.toContain('20261208000031_testhub_pure_star_security_and_cleanup.sql');
+    expect(workflow).not.toContain('psql -f');
   });
 
   it('UI startTestingApp, recordTaskStep, TestCardGrid, and AppTestingWorkspaceModal prevent silent failures and keep testing links hydrated safely', () => {
