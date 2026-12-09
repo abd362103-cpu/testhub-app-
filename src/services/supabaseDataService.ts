@@ -622,7 +622,7 @@ export async function resolveAndSyncUserIdentity(
 
   if (THIRD_PARTY_AUTH_SYNC_REGEX.test(combinedLower)) {
     throw new AuthSyncDiagnosticError({
-      stage: 'supabase_third_party_auth',
+      stage: 'supabase_auth',
       code: errCode || 'SUPABASE_THIRD_PARTY_AUTH_ERROR',
       userMessage:
         'رفض خادم Supabase رمز مصادقة Supabase غير صالح. تحقق من صلاحية الجلسة ثم أعد تسجيل الدخول.',
