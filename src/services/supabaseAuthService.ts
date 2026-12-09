@@ -304,8 +304,7 @@ export const supabaseAuthService = {
 
     setActiveSupabaseAuthSession(session);
 
-    // Do NOT sign out on IdentityConflictError so the verified Supabase Auth session remains
-    // available for `link-identity` recovery-key submission.
+    // The AppContext clears the session if the authoritative profile RPC reports an identity conflict.
     const synced = await syncVerifiedSupabaseUserToAccountsStore(authUser, defaultAvatar);
     return {
       status: 'verified',
