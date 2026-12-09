@@ -629,8 +629,9 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       path.resolve(process.cwd(), 'src/context/AppContext.tsx'),
       'utf8'
     );
-    const recoveryModalTriggers = appContextTs.match(/setAuthStep\('identity_recovery'\)/g) || [];
-    expect(recoveryModalTriggers.length).toBeGreaterThanOrEqual(4);
+    expect(appContextTs).not.toContain('identity_recovery');
+    expect(appContextTs).not.toContain('recoverIdentityUsingKey');
+    expect(fs.existsSync(path.resolve(process.cwd(), 'supabase/functions/link-identity/index.ts'))).toBe(false);
   });
 
   it('verifies complete removal of legacy Firebase files and serverless functions', () => {
