@@ -40,4 +40,4 @@ jobs:
         run: |
           set -euo pipefail
           test -f supabase/functions/admin-sync-action/index.ts
-          supabase functions deploy admin-sync-action --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt
+          supabase functions deploy admin-sync-action --project-ref "$SUPABASE_PROJECT_ID"
