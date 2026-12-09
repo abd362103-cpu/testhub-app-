@@ -11,15 +11,12 @@ import {
   AuthSyncDiagnosticError,
   CreateCardDiagnosticException,
   IdentityConflictError,
-  MissingAuthenticatedRoleClaimError,
   classifyCreateCardError,
   clearResolvedSessionIdentity,
   formatSupabaseError,
   getEffectiveSessionUserId,
-  inspectFirebaseIdTokenClaims,
   isIdentityConflictError,
   setResolvedSessionIdentity,
-  verifyFirebaseTokenHasAuthenticatedRole,
 } from '../../services/supabase';
 import type { UserAccount } from '../../types';
 
@@ -679,66 +676,6 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     );
     const recoveryModalTriggers = appContextTs.match(/setAuthStep\('identity_recovery'\)/g) || [];
     expect(recoveryModalTriggers.length).toBeGreaterThanOrEqual(4);
-  });
-
-  it('verifies Firebase JWT claim inspection, role=authenticated guard, and project/UID checks', async () => {
-    const b64Url = (obj: Record<string, unknown>) => {
-      const bytes = new TextEncoder().encode(JSON.stringify(obj));
-      let bin = '';
-      for (const b of bytes) bin += String.fromCharCode(b);
-      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    };
-    const mkJwt = (payload: Record<string, unknown>) =>
-      `${b64Url({ alg: 'RS256', typ: 'JWT' })}.${b64Url(payload)}.sig`;
-
-    const decoded = inspectFirebaseIdTokenClaims(
-      mkJwt({
-        sub: 'fb_uid_utf8',
-        aud: 'testhub-50e79',
-        role: 'authenticated',
-        email: 'DEV@Example.COM',
-        email_verified: true,
-        name: 'مطور تِست هب',
-      })
-    );
-    expect(decoded).toMatchObject({
-      headerAlg: 'RS256',
-      sub: 'fb_uid_utf8',
-      aud: 'testhub-50e79',
-      role: 'authenticated',
-      email: 'dev@example.com',
-      emailVerified: true,
-    });
-
-    // Rejects missing role claim after bounded retry
-    await expect(
-      verifyFirebaseTokenHasAuthenticatedRole(
-        {
-          uid: 'uid_missing_role',
-          getIdToken: vi.fn().mockResolvedValue(
-            mkJwt({ sub: 'uid_missing_role', aud: 'testhub-50e79', email_verified: true })
-          ),
-        },
-        { expectedProjectId: 'testhub-50e79', retryDelaysMs: [0, 1] }
-      )
-    ).rejects.toBeInstanceOf(MissingAuthenticatedRoleClaimError);
-
-    // Succeeds when role: authenticated is present
-    const verified = await verifyFirebaseTokenHasAuthenticatedRole(
-      {
-        uid: 'uid_ok',
-        getIdToken: vi.fn().mockResolvedValue(
-          mkJwt({
-            sub: 'uid_ok',
-            aud: 'testhub-50e79',
-            role: 'authenticated',
-            email_verified: true,
-          })
-        ),
-      },
-      { expectedProjectId: 'testhub-50e79', retryDelaysMs: [0] }
-    );
-    expect(verified.claims.role).toBe('authenticated');
   });
 
   it('verifies complete removal of legacy Firebase files and serverless functions', () => {
