@@ -1847,7 +1847,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         stage: 'validation',
         stageLabel: CREATE_CARD_STAGE_LABELS.validation,
         userMessage: 'يجب تسجيل الدخول وتفعيل البريد الإلكتروني أولاً قبل نشر أي تطبيق.',
-        technicalReason: 'Current Firebase user is missing or email is unverified.',
+        technicalReason: 'Current Supabase Auth user is missing or email is unverified.',
         recommendedAction: 'أكمل تسجيل الدخول وتفعيل البريد الإلكتروني ثم اضغط إعادة المحاولة الآمنة.',
         errorCode: 'AUTH_REQUIRED',
         timestamp: new Date().toISOString(),
