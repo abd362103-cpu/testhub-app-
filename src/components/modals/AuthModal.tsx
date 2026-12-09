@@ -279,11 +279,9 @@ export const AuthModal: React.FC = () => {
           <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-3 border ${
             authStep === 'verify'
               ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-              : authStep === 'identity_recovery'
-                ? 'bg-amber-500/10 text-amber-400 border-amber-500/20'
-                : 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
+              : 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
           }`}>
-            {authStep === 'verify' ? <MailCheck className="w-6 h-6" /> : authStep === 'identity_recovery' ? <KeyRound className="w-6 h-6" /> : <ShieldCheck className="w-6 h-6" />}
+            {authStep === 'verify' ? <MailCheck className="w-6 h-6" /> : <ShieldCheck className="w-6 h-6" />}
           </div>
           <h3 className="text-lg font-black text-white">
             {authStep === 'login' && 'تسجيل الدخول إلى حسابك'}
@@ -292,7 +290,6 @@ export const AuthModal: React.FC = () => {
             {authStep === 'forgot_password' && 'استعادة كلمة المرور'}
             {authStep === 'reset_password' && 'تعيين كلمة مرور جديدة'}
             {authStep === 'profile' && 'إعداد الملف الشخصي والصورة'}
-            {authStep === 'identity_recovery' && 'استعادة وربط الهوية (Identity Recovery)'}
           </h3>
           <p className="text-xs text-slate-400 mt-1">
             {authStep === 'login' && 'أدخل بياناتك السحابية الموثقة للوصول إلى بطاقات الاختبار'}
@@ -301,7 +298,6 @@ export const AuthModal: React.FC = () => {
             {authStep === 'forgot_password' && 'أدخل بريدك الإلكتروني لتلقي رابط إعادة التعيين الآمن'}
             {authStep === 'reset_password' && 'أدخل كلمة المرور الجديدة لتأمين حسابك واستئناف الدخول'}
             {authStep === 'profile' && 'تعديل اسمك وصورتك الشخصية الظاهرة في بطاقاتك المنشورة'}
-            {authStep === 'identity_recovery' && 'تم اكتشاف تعارض في معرّف الحساب. أدخل مفتاح الاسترداد الخاص بك لربط الحساب الأصلي بأمان.'}
           </p>
         </div>
 
