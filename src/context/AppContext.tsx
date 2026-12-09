@@ -735,6 +735,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           clearAppImageCaches();
           await syncSupabaseRealtimeAuth({ clear: true });
           if (cancelled || gen !== authGenRef.current) return;
+          await supabaseAuthService.logout().catch(() => {});
           setCurrentUser(null);
           setNotifications([]);
           setAuthFeedback({ type: 'error', message: msg });
@@ -1525,6 +1526,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearSignedUrlCache();
         clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
+        await supabaseAuthService.logout().catch(() => {});
         setCurrentUser(null);
         setAuthFeedback({ type: 'error', message: msg });
         setAuthStep('login');
@@ -1608,6 +1610,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearSignedUrlCache();
         clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
+        await supabaseAuthService.logout().catch(() => {});
         setCurrentUser(null);
         setAuthFeedback({ type: 'error', message: msg });
         setAuthStep('login');
@@ -1669,6 +1672,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearSignedUrlCache();
         clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
+        await supabaseAuthService.logout().catch(() => {});
         setCurrentUser(null);
         setAuthFeedback({ type: 'error', message: msg });
         setAuthStep('login');
