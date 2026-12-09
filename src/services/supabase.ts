@@ -474,8 +474,8 @@ export class IdentityConflictError extends Error {
   constructor(email?: string, customMessage?: string) {
     const cleanEmail = (email || '').trim();
     const defaultMsg = cleanEmail
-      ? `تعارض في هوية الحساب: البريد الإلكتروني (${cleanEmail}) مسجل مسبقاً في قاعدة البيانات بمعرّف حساب (Firebase UID) مختلف. تم إيقاف المزامنة لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً؛ يرجى تسجيل الدخول بالحساب الأصلي المرتبط بهذا البريد أو التواصل مع الإدارة.`
-      : 'تعارض في هوية الحساب: هذا البريد الإلكتروني مسجل مسبقاً في قاعدة البيانات بمعرّف حساب (Firebase UID) مختلف. تم إيقاف المزامنة لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً.';
+      ? `تعارض في هوية الحساب: البريد الإلكتروني (${cleanEmail}) مسجل مسبقاً في قاعدة البيانات بمعرّف حساب (Supabase Auth UID) مختلف. تم إيقاف المزامنة لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً؛ يرجى تسجيل الدخول بالحساب الأصلي المرتبط بهذا البريد أو التواصل مع الإدارة.`
+      : 'تعارض في هوية الحساب: هذا البريد الإلكتروني مسجل مسبقاً في قاعدة البيانات بمعرّف حساب (Supabase Auth UID) مختلف. تم إيقاف المزامنة لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً.';
     super(customMessage || defaultMsg);
     this.name = 'IdentityConflictError';
     this.email = cleanEmail || undefined;
@@ -571,7 +571,7 @@ export function classifyCreateCardError(
 
   if (THIRD_PARTY_AUTH_PATTERN.test(combined)) {
     return build(
-      'supabase_third_party_auth_error',
+      'supabase_auth_session_error',
       'تعذر التحقق من جلسة المصادقة في Supabase.',
       'سجّل الخروج ثم أعد تسجيل الدخول لتجديد الجلسة.',
       code || 'SUPABASE_AUTH_SESSION_ERROR'
@@ -810,7 +810,7 @@ export function formatSupabaseError(error: any, fallbackMessage: string): string
     return `تعذر الاتصال بالخادم السحابي. يرجى التحقق من اتصال الإنترنت وإعدادات Supabase.${rawMessage ? ` (${rawMessage})` : ''}`;
   }
   if (
-    lower.includes('firebase authentication required') ||
+    lower.includes('supabase authentication required') ||
     lower.includes('authentication required') ||
     lower.includes('supabase auth session')
   ) {
@@ -886,7 +886,7 @@ export function formatSupabaseError(error: any, fallbackMessage: string): string
   if (isIdentityConflictError(error)) {
     return error instanceof IdentityConflictError
       ? error.message
-      : 'تعارض في هوية الحساب: البريد الإلكتروني مسجل مسبقاً بمعرّف حساب (Firebase UID) مختلف. تم إيقاف العملية لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً.';
+      : 'تعارض في هوية الحساب: البريد الإلكتروني مسجل مسبقاً بمعرّف حساب (Supabase Auth UID) مختلف. تم إيقاف العملية لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً.';
   }
   if (lower.includes('user profile not registered in database')) {
     return 'تعذر إتمام العملية لأن سجل الحساب غير متزامن بعد مع قاعدة البيانات. يرجى تسجيل الخروج وإعادة الدخول.';
