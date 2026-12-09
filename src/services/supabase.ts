@@ -427,13 +427,13 @@ export async function syncSupabaseRealtimeAuth(options?: {
     }
 
     const claims = parseJwtMetadataSafe(session.access_token);
-    if (claims?.sub && claims.sub !== user.id) {
+    if (!claims || claims.sub !== user.id) {
       await clearRealtimeAuth();
-      return { authenticated: false, uid: null, reason: 'uid_mismatch' };
+      return { authenticated: false, uid: null, reason: 'invalid_or_mismatched_supabase_subject' };
     }
-    if (claims?.role && claims.role !== 'authenticated') {
+    if (claims.role !== 'authenticated' || claims.aud !== 'authenticated') {
       await clearRealtimeAuth();
-      return { authenticated: false, uid: user.id, reason: 'missing_authenticated_role_claim' };
+      return { authenticated: false, uid: user.id, reason: 'invalid_supabase_auth_role_or_audience' };
     }
 
     if (lastRealtimeAuthUid !== user.id || lastRealtimeAuthToken !== session.access_token) {
