@@ -168,7 +168,9 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
 
     // Strict resolveCallerUser & explicit diagnostic codes (no email-only lookup fallback)
     expect(fn).toContain('async function resolveCallerUser(');
-    expect(fn).toContain('.from("user_identity_mappings")');
+    expect(fn).toContain('.eq("id", rawUid)');
+    expect(fn).not.toContain('user_identity_mappings');
+    expect(fn).not.toContain('firebase_uid');
     expect(fn).toContain('CALLER_EMAIL_MISMATCH');
     expect(fn).toContain('CALLER_NOT_FOUND');
     expect(fn).toContain('CALLER_NOT_ADMIN');
