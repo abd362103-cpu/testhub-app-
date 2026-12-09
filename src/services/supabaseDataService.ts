@@ -52,8 +52,6 @@ import {
   MyIndividualTestingState,
   AdminStarDashboardState,
   CreateCardStage,
-  IdentityAuditSummary,
-  IdentityConflictInspection,
 } from '../types';
 
 export const ANNOUNCEMENT_MARQUEE_MAX_LENGTH = 500;
@@ -2276,68 +2274,6 @@ export class SupabaseDataService {
     }
     const row = Array.isArray(data) ? data[0] : data;
     return mapWalletRow(row);
-  }
-
-  public async adminAuditIdentityAndStorageSummary(): Promise<IdentityAuditSummary> {
-    this.assertAuthenticatedSession('فحص تكامل الهويات والتخزين السحابي');
-    const { data, error } = await supabase.rpc('admin_audit_identity_and_storage_summary');
-    if (error || !data) {
-      throw new Error(
-        formatSupabaseError(error, 'تعذر تشغيل تدقيق تكامل الهويات والتخزين السحابي.')
-      );
-    }
-    const raw: any = Array.isArray(data) ? data[0] : data;
-    return {
-      audited_at: raw.audited_at ? String(raw.audited_at) : undefined,
-      duplicate_emails: Array.isArray(raw.duplicate_emails) ? raw.duplicate_emails : [],
-      admin_accounts: Array.isArray(raw.admin_accounts) ? raw.admin_accounts : [],
-      identity_mappings_count: Number(raw.identity_mappings_count ?? 0),
-      recovery_keys_summary: {
-        total: Number(raw.recovery_keys_summary?.total ?? 0),
-        active_unconsumed: Number(raw.recovery_keys_summary?.active_unconsumed ?? 0),
-        consumed: Number(raw.recovery_keys_summary?.consumed ?? 0),
-        expired_unconsumed: Number(raw.recovery_keys_summary?.expired_unconsumed ?? 0),
-      },
-      orphan_records: {
-        cards_without_owner: Number(raw.orphan_records?.cards_without_owner ?? 0),
-        wallets_without_user: Number(raw.orphan_records?.wallets_without_user ?? 0),
-        tasks_without_card_or_users: Number(raw.orphan_records?.tasks_without_card_or_users ?? 0),
-        proofs_without_task: Number(raw.orphan_records?.proofs_without_task ?? 0),
-        notifications_without_user: Number(raw.orphan_records?.notifications_without_user ?? 0),
-      },
-      storage_buckets: Array.isArray(raw.storage_buckets) ? raw.storage_buckets : [],
-      storage_objects_summary: Array.isArray(raw.storage_objects_summary)
-        ? raw.storage_objects_summary
-        : [],
-      unreferenced_storage_summary: Array.isArray(raw.unreferenced_storage_summary)
-        ? raw.unreferenced_storage_summary
-        : [],
-    };
-  }
-
-  public async adminInspectIdentityConflicts(): Promise<IdentityConflictInspection> {
-    this.assertAuthenticatedSession('فحص تعارضات الهوية');
-    const { data, error } = await supabase.rpc('admin_inspect_identity_conflicts');
-    if (error || !data) {
-      throw new Error(formatSupabaseError(error, 'تعذر فحص تعارضات الهوية في قاعدة البيانات.'));
-    }
-    const raw: any = Array.isArray(data) ? data[0] : data;
-    return {
-      total_users: Number(raw.total_users ?? 0),
-      admin_users: Number(raw.admin_users ?? 0),
-      empty_email_users: Number(raw.empty_email_users ?? 0),
-      duplicate_email_groups: Array.isArray(raw.duplicate_email_groups)
-        ? raw.duplicate_email_groups
-        : [],
-      orphan_cards: Number(raw.orphan_cards ?? 0),
-      orphan_wallets: Number(raw.orphan_wallets ?? 0),
-      has_idx_users_email_unique: Boolean(raw.has_idx_users_email_unique),
-      backup_schema_ready: Boolean(raw.backup_schema_ready),
-      backed_up_tables: Array.isArray(raw.backed_up_tables) ? raw.backed_up_tables : [],
-      missing_public_tables_in_backup: Array.isArray(raw.missing_public_tables_in_backup)
-        ? raw.missing_public_tables_in_backup
-        : [],
-    };
   }
 
   public subscribeToIndividualStarUpdates(userId: string, onRefresh: () => void): () => void {
