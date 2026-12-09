@@ -218,7 +218,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       code: '42501',
     } satisfies Partial<AuthSyncDiagnosticError>);
 
-    // PGRST301 / Third-Party Auth rejection -> points to supabase_auth stage
+    // PGRST301 / Supabase Auth rejection -> points to supabase_auth stage
     await expect(
       resolveAndSyncUserIdentity(
         makeRpcFailDeps({ code: 'PGRST301', message: 'JWSError: No suitable key' }),
