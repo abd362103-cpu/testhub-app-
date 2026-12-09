@@ -11,6 +11,7 @@ import {
   Camera,
   Loader2,
   MailCheck,
+  KeyRound,
   RefreshCw,
   AlertTriangle
 } from 'lucide-react';
