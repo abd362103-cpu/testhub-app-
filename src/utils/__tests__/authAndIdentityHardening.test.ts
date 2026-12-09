@@ -144,8 +144,8 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     ).rejects.toBeInstanceOf(IdentityConflictError);
   });
 
-  it('fails closed when RPC returns a row whose id does not match caller Firebase UID unless verified in user_identity_mappings', async () => {
-    const baseDeps: SyncUserIdentityDeps = {
+  it('fails closed whenever RPC returns a profile id different from the active Supabase Auth UID', async () => {
+    const deps: SyncUserIdentityDeps = {
       callSyncRpc: async () => ({
         data: {
           id: 'different_uid_in_db',
@@ -162,58 +162,13 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
       insertUser: vi.fn(),
     };
 
-    // Without verifyMappedIdentity -> fail closed
     await expect(
       resolveAndSyncUserIdentity(
-        baseDeps,
-        makeBaseAccount({ id: 'caller_fb_uid', email: 'user@example.com' }),
-        { fbEmail: 'user@example.com' }
+        deps,
+        makeBaseAccount({ id: 'caller_supabase_uid', email: 'user@example.com' }),
+        { authEmail: 'user@example.com' }
       )
     ).rejects.toBeInstanceOf(IdentityConflictError);
-
-    // With verifyMappedIdentity returning false -> fail closed
-    await expect(
-      resolveAndSyncUserIdentity(
-        {
-          ...baseDeps,
-          verifyMappedIdentity: async () => false,
-        },
-        makeBaseAccount({ id: 'caller_fb_uid', email: 'user@example.com' }),
-        { fbEmail: 'user@example.com' }
-      )
-    ).rejects.toBeInstanceOf(IdentityConflictError);
-
-    // With verifyMappedIdentity returning true AND email mismatch -> fail closed
-    await expect(
-      resolveAndSyncUserIdentity(
-        {
-          ...baseDeps,
-          verifyMappedIdentity: async () => true,
-        },
-        makeBaseAccount({ id: 'caller_fb_uid', email: 'other@example.com' }),
-        { fbEmail: 'other@example.com' }
-      )
-    ).rejects.toBeInstanceOf(IdentityConflictError);
-
-    // With verifyMappedIdentity returning true AND matching verified email -> resolves mapped legacy admin
-    const mappedSynced = await resolveAndSyncUserIdentity(
-      {
-        ...baseDeps,
-        verifyMappedIdentity: async (fbUid, resolvedId) =>
-          fbUid === 'caller_fb_uid' && resolvedId === 'different_uid_in_db',
-      },
-      makeBaseAccount({ id: 'caller_fb_uid', email: 'user@example.com', isAdmin: false }),
-      { fbEmail: 'user@example.com' }
-    );
-    expect(mappedSynced.id).toBe('different_uid_in_db');
-    expect(mappedSynced.isAdmin).toBe(true);
-
-    clearResolvedSessionIdentity();
-    setResolvedSessionIdentity('caller_fb_uid', 'different_uid_in_db');
-    expect(getEffectiveSessionUserId('caller_fb_uid')).toBe('different_uid_in_db');
-    expect(getEffectiveSessionUserId('unrelated_fb_uid')).toBe('unrelated_fb_uid');
-    clearResolvedSessionIdentity();
-    expect(getEffectiveSessionUserId('caller_fb_uid')).toBe('caller_fb_uid');
   });
 
   it('fails closed without direct public.users INSERT/UPDATE fallback when sync_verified_user_profile_atomic RPC errors', async () => {
