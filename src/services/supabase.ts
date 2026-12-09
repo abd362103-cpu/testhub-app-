@@ -247,7 +247,7 @@ let activeAuthIsAnonymous = false;
 
 let lastRealtimeAuthUid: string | null = null;
 let lastRealtimeAuthToken: string | null = null;
-let resolvedSessionIdentity: { fbUid: string; dbUserId: string } | null = null;
+let resolvedSessionIdentity: { authUid: string; dbUserId: string } | null = null;
 
 export function isSupabaseUserEmailVerified(user?: SupabaseAuthUser | null): boolean {
   if (!user) return false;
@@ -330,8 +330,11 @@ export async function refreshSupabaseSessionToken(): Promise<string> {
 export function setResolvedSessionIdentity(authUid: string, dbUserId: string): void {
   const cleanAuth = (authUid || '').trim();
   const cleanDb = (dbUserId || '').trim();
-  if (!cleanAuth || !cleanDb) return;
-  resolvedSessionIdentity = { fbUid: cleanAuth, dbUserId: cleanDb };
+  if (!cleanAuth || !cleanDb || cleanAuth !== cleanDb) {
+    resolvedSessionIdentity = null;
+    return;
+  }
+  resolvedSessionIdentity = { authUid: cleanAuth, dbUserId: cleanDb };
 }
 
 export function clearResolvedSessionIdentity(): void {
@@ -341,13 +344,13 @@ export function clearResolvedSessionIdentity(): void {
 export function hasResolvedSessionIdentityFor(authUid?: string | null): boolean {
   const activeUid = (authUid ?? activeAuthUid ?? '').trim();
   if (!activeUid) return false;
-  return Boolean(resolvedSessionIdentity && resolvedSessionIdentity.fbUid === activeUid);
+  return Boolean(resolvedSessionIdentity && resolvedSessionIdentity.authUid === activeUid);
 }
 
 export function getEffectiveSessionUserId(fallbackAuthUid?: string | null): string | null {
   const activeUid = (fallbackAuthUid ?? activeAuthUid ?? '').trim();
   if (!activeUid) return null;
-  if (resolvedSessionIdentity && resolvedSessionIdentity.fbUid === activeUid) {
+  if (resolvedSessionIdentity && resolvedSessionIdentity.authUid === activeUid) {
     return resolvedSessionIdentity.dbUserId;
   }
   return activeUid;
@@ -360,7 +363,7 @@ export function isCurrentEffectiveUserId(targetUserId?: string | null): boolean 
   if (cleanTarget === activeUid) return true;
   return Boolean(
     resolvedSessionIdentity &&
-      resolvedSessionIdentity.fbUid === activeUid &&
+      resolvedSessionIdentity.authUid === activeUid &&
       resolvedSessionIdentity.dbUserId === cleanTarget
   );
 }
