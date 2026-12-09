@@ -133,7 +133,7 @@ export async function syncVerifiedSupabaseUserToAccountsStore(
   const rawOverrideName = (overrideName || '').trim();
   const resolvedName = clampName(rawOverrideName || meta.name || 'مطور TestHub');
 
-  return await supabaseData.syncFirebaseUser(
+  return await supabaseData.syncSupabaseUser(
     {
       id: authUser.id,
       email: rawEmail,
@@ -149,9 +149,9 @@ export async function syncVerifiedSupabaseUserToAccountsStore(
       defaultAvatar,
       overrideName: rawOverrideName ? clampName(rawOverrideName) : undefined,
       overrideAvatar: safeOverrideAvatar,
-      fbDisplayName: meta.name,
-      fbPhotoUrl: meta.avatarUrl,
-      fbEmail: rawEmail,
+      authDisplayName: meta.name,
+      authPhotoUrl: meta.avatarUrl,
+      authEmail: rawEmail,
     }
   );
 }
