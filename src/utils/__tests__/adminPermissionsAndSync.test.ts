@@ -153,15 +153,14 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     );
   });
 
-  it('Edge Function admin-sync-action enforces Firebase RS256 verification, safe Origin CORS, 3-step resolveCallerUser diagnostics, recursive Storage cleanup, and Firebase Auth sync', () => {
+  it('Edge Function admin-sync-action enforces native Supabase Auth verification, safe Origin CORS, strict caller resolution without email fallback, recursive Storage cleanup, and Auth Admin sync', () => {
     const fn = readProjectFile('supabase/functions/admin-sync-action/index.ts');
 
-    expect(fn).toContain('admin.auth().verifyIdToken(idToken, true)');
-    expect(fn).toContain('createRemoteJWKSet');
-    expect(fn).toContain('jwtVerify(');
-    expect(fn).toContain('firebaseAdminReady');
-    expect(fn).toContain('https://securetoken.google.com/${expectedProjectId}');
-    expect(fn).toContain('decodedToken.firebase?.sign_in_provider === "anonymous"');
+    expect(fn).toContain('supabaseAdmin.auth.getUser(accessToken)');
+    expect(fn).not.toContain('firebase-admin');
+    expect(fn).not.toContain('createRemoteJWKSet');
+    expect(fn).not.toContain('FIREBASE_SERVICE_ACCOUNT');
+    expect(fn).toContain('Boolean(authUser.is_anonymous) || authUser.app_metadata?.provider === "anonymous"');
 
     // Permissive app CORS without wildcard "*"
     expect(fn).toContain('ALLOWED_ORIGINS');
@@ -170,39 +169,41 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(fn).not.toContain('"Access-Control-Allow-Origin": "*"');
     expect(fn).not.toContain("'Access-Control-Allow-Origin': '*'");
 
-    // 3-step resolveCallerUser & explicit diagnostic codes
+    // Strict resolveCallerUser & explicit diagnostic codes (no email-only lookup fallback)
     expect(fn).toContain('async function resolveCallerUser(');
+    expect(fn).toContain('.from("user_identity_mappings")');
+    expect(fn).toContain('CALLER_EMAIL_MISMATCH');
     expect(fn).toContain('CALLER_NOT_FOUND');
     expect(fn).toContain('CALLER_NOT_ADMIN');
     expect(fn).toContain('CALLER_BANNED');
     expect(fn).toContain('CALLER_UNVERIFIED');
 
-    // Recursive storage folder cleanup & Firebase Auth deletion
+    // Recursive storage folder cleanup & Supabase Auth user deletion (protecting primary admin)
     expect(fn).toContain('action === "delete_user"');
     expect(fn).toContain('listStorageFilesRecursively(');
     expect(fn).toMatch(/removeStorageFoldersForUids\(\s*"public-assets"/);
     expect(fn).toMatch(/removeStorageFoldersForUids\(\s*"proofs"/);
-    expect(fn).toContain('admin.auth().deleteUser(uid)');
-    expect(fn).toContain('admin.auth().getUserByEmail(targetEmail)');
+    expect(fn).toContain('targetEmail !== "abd362103@gmail.com"');
+    expect(fn).toContain('supabaseAdmin.auth.admin.deleteUser(uid)');
 
     // Moderation & card delete
     expect(fn).toContain('action === "update_user_moderation"');
-    expect(fn).toContain('admin.auth().updateUser(uid, { disabled: nextIsBanned })');
-    expect(fn).toContain('admin.auth().revokeRefreshTokens(uid)');
+    expect(fn).toContain('supabaseAdmin.auth.admin.updateUserById(uid');
+    expect(fn).toContain('ban_duration: nextIsBanned ? "876000h" : "none"');
     expect(fn).toContain('action === "delete_card"');
     expect(fn).toContain('"delete_card_with_cascade_atomic"');
   });
 
-  it('supabaseDataService invokes admin-sync-action via direct fetch with forced Firebase ID token, apikey, real error propagation, and safe atomic RPC fallback on 404/network/missing secret', () => {
+  it('supabaseDataService invokes admin-sync-action via direct fetch with refreshed Supabase Auth token, apikey, real error propagation, and safe atomic RPC fallback on 404/network/missing secret', () => {
     const svc = readProjectFile('src/services/supabaseDataService.ts');
 
     expect(svc).toContain('invokeAdminSyncAction(');
     expect(svc).toContain('/functions/v1/admin-sync-action');
-    expect(svc).toContain('await fbUser.getIdToken(true)');
+    expect(svc).toContain('await getSupabaseAccessToken(true)');
     expect(svc).toContain('headers.apikey = supabaseAnonKey');
     expect(svc).toContain('if (res.status === 404)');
     expect(svc).toContain('allowUnconfiguredFallback');
-    expect(svc).toContain('FIREBASE_SERVICE_ACCOUNT');
+    expect(svc).toContain('SUPABASE_SERVICE_ROLE_KEY');
     expect(svc).toContain('throw new Error(serverMessage)');
 
     expect(svc).toContain("action: 'delete_user'");

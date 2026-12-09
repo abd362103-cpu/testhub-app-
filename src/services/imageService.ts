@@ -2,14 +2,14 @@ import {
   supabase,
   isSupabaseConfigured,
   formatSupabaseError,
-  refreshFirebaseIdTokenForSupabase,
+  refreshSupabaseSessionToken,
+  getCurrentAuthUid,
   sanitizeDiagnosticText,
   classifyCreateCardError,
   CreateCardDiagnosticException,
   getEffectiveSessionUserId,
   isCurrentEffectiveUserId,
 } from './supabase';
-import { auth } from './firebase';
 import { AppImagePathType } from '../types';
 
 export function safeDecodeUriComponent(value: string): string {
@@ -122,7 +122,7 @@ function getSafeAuthUid(overrideGetter?: () => string | null): string {
   try {
     const uid = overrideGetter
       ? overrideGetter()
-      : getEffectiveSessionUserId() || auth?.currentUser?.uid;
+      : getEffectiveSessionUserId() || getCurrentAuthUid();
     return typeof uid === 'string' && uid.trim() ? uid.trim() : 'anon';
   } catch {
     return 'anon';
@@ -413,15 +413,15 @@ export async function compressAndUploadImage(
     };
   }
 
-  const currentFbUser = auth?.currentUser;
-  if (!currentFbUser) {
+  const activeAuthUid = getCurrentAuthUid();
+  if (!activeAuthUid) {
     throw new Error('يجب تسجيل الدخول بحساب موثق لرفع الصور.');
   }
   const candidateUserId = (_userId || '').trim();
   const effectiveUid =
     candidateUserId && isCurrentEffectiveUserId(candidateUserId)
       ? candidateUserId
-      : getEffectiveSessionUserId(currentFbUser.uid) || currentFbUser.uid;
+      : getEffectiveSessionUserId(activeAuthUid) || activeAuthUid;
 
   const maxDimension = 1200;
   const quality = 0.7;
@@ -486,7 +486,7 @@ export async function compressAndUploadImage(
     throw new Error('إعدادات Supabase Storage غير مهيأة في التطبيق.');
   }
 
-  await refreshFirebaseIdTokenForSupabase();
+  await refreshSupabaseSessionToken();
   return await uploadBlobToSupabase(uploadBlob, effectiveUid, folder, onProgress);
 }
 
@@ -597,10 +597,10 @@ export async function uploadStrictCardIconImage(params: {
     throw new CreateCardDiagnosticException(diag);
   }
 
-  const currentFbUser = auth?.currentUser;
-  if (!currentFbUser?.uid) {
+  const activeAuthUid = getCurrentAuthUid();
+  if (!activeAuthUid) {
     const diag = classifyCreateCardError(
-      new Error('Firebase authentication required'),
+      new Error('Authentication required'),
       { stage: 'image_upload', durationMs: Date.now() - procStart }
     );
     throw new CreateCardDiagnosticException(diag);
@@ -673,9 +673,9 @@ export async function uploadStrictCardIconImage(params: {
   onStage?.('image_upload');
   onProgress?.(44);
 
-  // Ensure Firebase Auth session & RS256 ID token are refreshed right before hitting Supabase Storage
+  // Ensure Supabase Auth session & access token are refreshed right before hitting Supabase Storage
   try {
-    await refreshFirebaseIdTokenForSupabase();
+    await refreshSupabaseSessionToken();
   } catch (authErr: unknown) {
     const diag = classifyCreateCardError(authErr, {
       stage: 'image_upload',
@@ -686,7 +686,7 @@ export async function uploadStrictCardIconImage(params: {
 
   onProgress?.(48);
 
-  const resolvedUploadUid = getEffectiveSessionUserId(currentFbUser.uid) || currentFbUser.uid;
+  const resolvedUploadUid = getEffectiveSessionUserId(activeAuthUid) || activeAuthUid;
   const safeUid = resolvedUploadUid.trim().replace(/[^A-Za-z0-9_-]/g, '_');
   const safeAppId = (appId || 'card').trim().replace(/[^A-Za-z0-9_-]/g, '_') || 'card';
   const { ext, contentType } = getExtensionAndContentType(uploadBlob);
@@ -814,9 +814,9 @@ export async function uploadStrictIndividualProofImage(params: {
     throw new Error(check.error || 'ملف الصورة غير صالح.');
   }
 
-  const currentFbUser = auth?.currentUser;
-  if (!currentFbUser?.uid) {
-    throw new Error('يجب تسجيل الدخول بحساب Firebase موثق لرفع صور الإثبات.');
+  const activeAuthUid = getCurrentAuthUid();
+  if (!activeAuthUid) {
+    throw new Error('يجب تسجيل الدخول بحساب موثق لرفع صور الإثبات.');
   }
 
   if (!isSupabaseConfigured) {
@@ -861,11 +861,11 @@ export async function uploadStrictIndividualProofImage(params: {
   onProgress?.(40);
   const fileHash = await computeBlobSha256Hex(uploadBlob);
   const { ext, contentType } = getExtensionAndContentType(uploadBlob);
-  const uid = getEffectiveSessionUserId(currentFbUser.uid) || currentFbUser.uid;
+  const uid = getEffectiveSessionUserId(activeAuthUid) || activeAuthUid;
   const randomStr = Math.random().toString(36).substring(2, 8);
   const storagePath = `${uid}/${cleanTaskId}/${Date.now()}_${randomStr}.${ext}`;
 
-  await refreshFirebaseIdTokenForSupabase();
+  await refreshSupabaseSessionToken();
 
   onProgress?.(65);
   let res = await tryUploadWithTimeout('proofs', storagePath, uploadBlob, contentType, 20000);
@@ -1274,11 +1274,11 @@ export async function resolveStorageImageUrlDetailed(
       pathType,
       requiresSigning: true,
       signedSuccess: false,
-      errorCode: 'FIREBASE_AUTH_MISSING',
+      errorCode: 'SUPABASE_AUTH_MISSING',
       failureCategory: 'token',
-      failureReason: 'missing_firebase_user_session',
+      failureReason: 'missing_supabase_auth_session',
     };
-    console.warn('[TestHub Image] Signed URL skipped — missing Firebase session:', {
+    console.warn('[TestHub Image] Signed URL skipped — missing Supabase session:', {
       bucket: parsed.bucket,
       pathType,
       path: redactUrlSecrets(parsed.path),
@@ -1314,7 +1314,7 @@ export async function resolveStorageImageUrlDetailed(
     deps?.createSignedUrl ||
     ((b: StorageBucketName, p: string, exp: number) =>
       supabase.storage.from(b).createSignedUrl(p, exp));
-  const refreshTokenFn = deps?.refreshToken || refreshFirebaseIdTokenForSupabase;
+  const refreshTokenFn = deps?.refreshToken || refreshSupabaseSessionToken;
 
   const signPromise = (async (): Promise<ResolveStorageImageDetailedResult> => {
     let retriedWithTokenRefresh = false;
@@ -1440,7 +1440,7 @@ export async function deleteImageFromStorage(pathOrUrl: string, bucketName?: Sto
 }
 
 export async function migrateBase64ImagesToStorage(currentUserId?: string): Promise<{ migratedCount: number; errors: number }> {
-  if (!isSupabaseConfigured || !currentUserId || !auth?.currentUser) {
+  if (!isSupabaseConfigured || !currentUserId || !getCurrentAuthUid()) {
     return { migratedCount: 0, errors: 0 };
   }
 

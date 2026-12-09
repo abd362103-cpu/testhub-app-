@@ -1,76 +1,10 @@
 // ============================================================================
 // Supabase Edge Function: admin-sync-action
-// Server-Side Synchronized Admin/Moderation Actions Across Supabase & Firebase Auth
+// Server-Side Synchronized Admin/Moderation Actions Across Supabase DB, Storage & Auth
 // ============================================================================
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.8";
-import { createRemoteJWKSet, jwtVerify } from "https://esm.sh/jose@5.9.6";
-import admin from "npm:firebase-admin@11.11.0";
-
-const rawServiceAccount = (Deno.env.get("FIREBASE_SERVICE_ACCOUNT") ?? "").trim();
-let serviceAccountProjectId = "";
-let firebaseInitError: string | null = null;
-
-if (!rawServiceAccount) {
-  firebaseInitError = "Missing FIREBASE_SERVICE_ACCOUNT secret";
-} else {
-  try {
-    const parsed = JSON.parse(rawServiceAccount);
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      !parsed.project_id ||
-      !parsed.private_key ||
-      !parsed.client_email
-    ) {
-      firebaseInitError = "Invalid FIREBASE_SERVICE_ACCOUNT certificate fields";
-    } else {
-      serviceAccountProjectId = String(parsed.project_id).trim();
-      if (!admin.apps.length) {
-        admin.initializeApp({
-          credential: admin.credential.cert(parsed),
-        });
-      }
-    }
-  } catch {
-    firebaseInitError = "Malformed FIREBASE_SERVICE_ACCOUNT JSON";
-  }
-}
-
-const firebaseAdminReady = !firebaseInitError && admin.apps.length > 0;
-
-const expectedProjectId = (
-  Deno.env.get("FIREBASE_PROJECT_ID") ||
-  serviceAccountProjectId ||
-  "testhub-50e79"
-).trim();
-
-const FIREBASE_JWKS = createRemoteJWKSet(
-  new URL("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com")
-);
-
-async function verifyFirebaseIdToken(idToken: string): Promise<any> {
-  if (firebaseAdminReady) {
-    return await admin.auth().verifyIdToken(idToken, true);
-  }
-
-  const expectedIssuer = `https://securetoken.google.com/${expectedProjectId}`;
-  const { payload } = await jwtVerify(idToken, FIREBASE_JWKS, {
-    issuer: expectedIssuer,
-    audience: expectedProjectId,
-  });
-
-  const sub = typeof payload.sub === "string" ? payload.sub.trim() : "";
-  if (!sub || sub.length > 128) {
-    throw new Error("Invalid Firebase token subject");
-  }
-
-  return {
-    ...payload,
-    uid: sub,
-  };
-}
 
 const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim();
 const supabaseServiceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
@@ -80,6 +14,12 @@ const supabaseAdmin =
         auth: { persistSession: false, autoRefreshToken: false },
       })
     : null;
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(value: string): boolean {
+  return UUID_REGEX.test(value.trim());
+}
 
 const allowedOrigins = (
   Deno.env.get("ALLOWED_ORIGINS") ??
@@ -93,7 +33,6 @@ const allowedOrigins = (
 function isTrustedAppOrigin(origin: string): boolean {
   if (!origin) return true;
   if (allowedOrigins.length === 0) {
-    // Allow browser Origin when ALLOWED_ORIGINS is not explicitly restricted
     return true;
   }
   if (allowedOrigins.includes(origin) || allowedOrigins.includes("*")) {
@@ -211,7 +150,6 @@ async function listStorageFilesRecursively(
     for (const entry of data) {
       if (!entry?.name || entry.name === ".emptyFolderPlaceholder") continue;
       const fullPath = `${folderPrefix}/${entry.name}`;
-      // Supabase Storage returns id: null for subdirectories
       if (entry.id === null) {
         const nested = await listStorageFilesRecursively(bucket, fullPath, depth + 1);
         collected.push(...nested);
@@ -280,7 +218,15 @@ interface CallerUserRow {
   staff_permissions: Record<string, unknown> | null;
 }
 
-async function resolveCallerUser(decodedToken: any): Promise<{
+interface VerifiedAuthUser {
+  id: string;
+  email?: string | null;
+  email_confirmed_at?: string | null;
+  is_anonymous?: boolean;
+  app_metadata?: Record<string, unknown>;
+}
+
+async function resolveCallerUser(authUser: VerifiedAuthUser): Promise<{
   user: CallerUserRow | null;
   resolvedCallerId: string;
   errorCode?: string;
@@ -295,23 +241,23 @@ async function resolveCallerUser(decodedToken: any): Promise<{
     };
   }
 
-  const rawUid = String(decodedToken?.uid || "").trim();
-  const tokenEmail = String(decodedToken?.email || "").trim().toLowerCase();
-  const isEmailVerified = Boolean(decodedToken?.email_verified);
+  const rawUid = String(authUser?.id || "").trim();
+  const tokenEmail = String(authUser?.email || "").trim().toLowerCase();
+  const isEmailVerified = Boolean(authUser?.email_confirmed_at);
 
-  if (!rawUid || !isEmailVerified) {
+  if (!rawUid || !tokenEmail || !isEmailVerified) {
     return {
       user: null,
       resolvedCallerId: rawUid,
       errorCode: "CALLER_UNVERIFIED",
-      errorMessage: "CALLER_UNVERIFIED: يجب تأكيد البريد الإلكتروني في Firebase Authentication أولاً.",
+      errorMessage: "CALLER_UNVERIFIED: يجب تأكيد البريد الإلكتروني في نظام المصادقة أولاً.",
     };
   }
 
   const selectCols =
     "id, email, is_admin, is_banned, is_restricted, is_email_verified, staff_role, staff_permissions";
 
-  // 1. Lookup via user_identity_mappings
+  // 1. Strict lookup via user_identity_mappings (explicitly linked identities only)
   const { data: mappingRow } = await supabaseAdmin
     .from("user_identity_mappings")
     .select("user_id")
@@ -326,11 +272,20 @@ async function resolveCallerUser(decodedToken: any): Promise<{
       .eq("id", mappedId)
       .maybeSingle();
     if (mappedUser) {
+      const rowEmail = String(mappedUser.email || "").trim().toLowerCase();
+      if (rowEmail && rowEmail !== tokenEmail) {
+        return {
+          user: null,
+          resolvedCallerId: String(mappedUser.id),
+          errorCode: "CALLER_EMAIL_MISMATCH",
+          errorMessage: "CALLER_EMAIL_MISMATCH: البريد الإلكتروني للجلسة لا يطابق السجل المربوط.",
+        };
+      }
       return { user: mappedUser as CallerUserRow, resolvedCallerId: String(mappedUser.id) };
     }
   }
 
-  // 2. Direct match on public.users.id = rawUid
+  // 2. Direct match on public.users.id = rawUid (NEVER fall back to unmapped email lookup!)
   const { data: directUser } = await supabaseAdmin
     .from("users")
     .select(selectCols)
@@ -338,27 +293,16 @@ async function resolveCallerUser(decodedToken: any): Promise<{
     .maybeSingle();
 
   if (directUser) {
-    return { user: directUser as CallerUserRow, resolvedCallerId: String(directUser.id) };
-  }
-
-  // 3. Verified email safety fallback (LOWER(email) = LOWER(decodedToken.email))
-  if (tokenEmail) {
-    const escapedEmail = tokenEmail.replace(/[%_]/g, "\\$&");
-    const { data: emailCandidates } = await supabaseAdmin
-      .from("users")
-      .select(selectCols)
-      .ilike("email", escapedEmail);
-
-    const exactEmailMatch = (emailCandidates || []).find(
-      (row: any) => String(row?.email || "").trim().toLowerCase() === tokenEmail
-    );
-
-    if (exactEmailMatch) {
+    const rowEmail = String(directUser.email || "").trim().toLowerCase();
+    if (rowEmail && rowEmail !== tokenEmail) {
       return {
-        user: exactEmailMatch as CallerUserRow,
-        resolvedCallerId: String(exactEmailMatch.id),
+        user: null,
+        resolvedCallerId: String(directUser.id),
+        errorCode: "CALLER_EMAIL_MISMATCH",
+        errorMessage: "CALLER_EMAIL_MISMATCH: البريد الإلكتروني للجلسة لا يطابق سجل المستخدم.",
       };
     }
+    return { user: directUser as CallerUserRow, resolvedCallerId: String(directUser.id) };
   }
 
   return {
@@ -366,7 +310,7 @@ async function resolveCallerUser(decodedToken: any): Promise<{
     resolvedCallerId: rawUid,
     errorCode: "CALLER_NOT_FOUND",
     errorMessage:
-      `CALLER_NOT_FOUND: لم يتم العثور على سجل الحساب المنفذ (${rawUid}) في public.users.`,
+      `CALLER_NOT_FOUND: لم يتم العثور على سجل الحساب المنفذ (${rawUid}) في public.users أو user_identity_mappings.`,
   };
 }
 
@@ -413,40 +357,34 @@ serve(async (req) => {
       });
     }
 
-    const idToken = authHeader.slice(7).trim();
-    if (!idToken) {
-      return new Response(JSON.stringify({ error: "Empty Firebase ID Token" }), {
+    const accessToken = authHeader.slice(7).trim();
+    if (!accessToken) {
+      return new Response(JSON.stringify({ error: "Empty Supabase Auth session token" }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    let decodedToken;
-    try {
-      decodedToken = await verifyFirebaseIdToken(idToken);
-    } catch {
-      return new Response(JSON.stringify({ error: "Invalid or expired Firebase ID Token" }), {
+    const {
+      data: { user: authUser },
+      error: authErr,
+    } = await supabaseAdmin.auth.getUser(accessToken);
+
+    if (authErr || !authUser) {
+      return new Response(JSON.stringify({ error: "Invalid or expired Supabase Auth session token" }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const expectedIssuer = `https://securetoken.google.com/${expectedProjectId}`;
-    if (decodedToken.aud !== expectedProjectId || decodedToken.iss !== expectedIssuer) {
-      return new Response(JSON.stringify({ error: "Firebase token project mismatch" }), {
-        status: 401,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    if (decodedToken.firebase?.sign_in_provider === "anonymous") {
+    if (Boolean(authUser.is_anonymous) || authUser.app_metadata?.provider === "anonymous") {
       return new Response(JSON.stringify({ error: "Anonymous accounts are not permitted" }), {
         status: 403,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const callerResolution = await resolveCallerUser(decodedToken);
+    const callerResolution = await resolveCallerUser(authUser);
     if (!callerResolution.user) {
       return new Response(
         JSON.stringify({
@@ -552,10 +490,10 @@ serve(async (req) => {
         );
       }
 
-      const firebaseUids: string[] = Array.isArray(rpcData.firebase_uids)
+      const mappedUids: string[] = Array.isArray(rpcData.firebase_uids)
         ? rpcData.firebase_uids.map((u: unknown) => String(u || "").trim()).filter(Boolean)
         : [targetUserId];
-      const allCleanupUids = Array.from(new Set([targetUserId, ...firebaseUids]));
+      const allCleanupUids = Array.from(new Set([targetUserId, ...mappedUids]));
 
       const removedPublicManifest = await removeStorageManifest(
         "public-assets",
@@ -571,34 +509,19 @@ serve(async (req) => {
       );
       const removedProofFolders = await removeStorageFoldersForUids("proofs", allCleanupUids);
 
-      let firebaseUsersDeleted = 0;
-      const deletedSet = new Set<string>();
+      let authUsersDeleted = 0;
       const targetEmail = typeof rpcData.email === "string" ? rpcData.email.trim().toLowerCase() : "";
 
-      if (firebaseAdminReady) {
+      if (targetEmail !== "abd362103@gmail.com") {
         for (const uid of allCleanupUids) {
+          if (!isUuid(uid)) continue;
           try {
-            await admin.auth().deleteUser(uid);
-            deletedSet.add(uid);
-            firebaseUsersDeleted += 1;
-          } catch (fbErr: any) {
-            if (fbErr?.code !== "auth/user-not-found") {
-              console.warn(`Firebase deleteUser warning (${uid}):`, fbErr?.message || fbErr);
+            const { error: delAuthErr } = await supabaseAdmin.auth.admin.deleteUser(uid);
+            if (!delAuthErr) {
+              authUsersDeleted += 1;
             }
-          }
-        }
-
-        if (targetEmail && targetEmail !== "abd362103@gmail.com") {
-          try {
-            const userByEmail = await admin.auth().getUserByEmail(targetEmail);
-            if (userByEmail?.uid && !deletedSet.has(userByEmail.uid)) {
-              await admin.auth().deleteUser(userByEmail.uid);
-              firebaseUsersDeleted += 1;
-            }
-          } catch (fbErr: any) {
-            if (fbErr?.code !== "auth/user-not-found") {
-              console.warn(`Firebase getUserByEmail/deleteUser fallback warning:`, fbErr?.message || fbErr);
-            }
+          } catch (authDelErr: any) {
+            console.warn(`Supabase Auth deleteUser warning (${uid}):`, authDelErr?.message || authDelErr);
           }
         }
       }
@@ -612,8 +535,7 @@ serve(async (req) => {
             target_user_id: targetUserId,
             details: {
               email: targetEmail || null,
-              firebase_users_deleted: firebaseUsersDeleted,
-              firebase_sync_skipped: !firebaseAdminReady,
+              auth_users_deleted: authUsersDeleted,
               storage_removed: {
                 public_assets: removedPublicManifest + removedPublicFolders,
                 proofs: removedProofsManifest + removedProofFolders,
@@ -628,9 +550,7 @@ serve(async (req) => {
           success: true,
           deleted: true,
           user_id: targetUserId,
-          firebase_users_deleted: firebaseUsersDeleted,
-          firebase_sync_skipped: !firebaseAdminReady,
-          firebase_sync_warning: !firebaseAdminReady ? firebaseInitError : null,
+          auth_users_deleted: authUsersDeleted,
           storage_removed: {
             public_assets: removedPublicManifest + removedPublicFolders,
             proofs: removedProofsManifest + removedProofFolders,
@@ -697,48 +617,31 @@ serve(async (req) => {
         );
       }
 
-      let firebaseUsersUpdated = 0;
-      if (firebaseAdminReady && nextIsBanned !== null) {
-        const firebaseUids: string[] = Array.isArray(rpcData.firebase_uids)
+      let authUsersUpdated = 0;
+      const targetEmail =
+        typeof rpcData.email === "string"
+          ? rpcData.email.trim().toLowerCase()
+          : typeof rpcData.user?.email === "string"
+            ? rpcData.user.email.trim().toLowerCase()
+            : "";
+
+      if (nextIsBanned !== null && targetEmail !== "abd362103@gmail.com") {
+        const mappedUids: string[] = Array.isArray(rpcData.firebase_uids)
           ? rpcData.firebase_uids.map((u: unknown) => String(u || "").trim()).filter(Boolean)
           : [targetUserId];
-        const updatedSet = new Set<string>();
+        const allTargetUids = Array.from(new Set([targetUserId, ...mappedUids]));
 
-        for (const uid of firebaseUids) {
+        for (const uid of allTargetUids) {
+          if (!isUuid(uid)) continue;
           try {
-            await admin.auth().updateUser(uid, { disabled: nextIsBanned });
-            if (nextIsBanned) {
-              await admin.auth().revokeRefreshTokens(uid);
+            const { error: updAuthErr } = await supabaseAdmin.auth.admin.updateUserById(uid, {
+              ban_duration: nextIsBanned ? "876000h" : "none",
+            });
+            if (!updAuthErr) {
+              authUsersUpdated += 1;
             }
-            updatedSet.add(uid);
-            firebaseUsersUpdated += 1;
-          } catch (fbErr: any) {
-            if (fbErr?.code !== "auth/user-not-found") {
-              console.warn(`Firebase updateUser/revoke warning (${uid}):`, fbErr?.message || fbErr);
-            }
-          }
-        }
-
-        const targetEmail =
-          typeof rpcData.email === "string"
-            ? rpcData.email.trim().toLowerCase()
-            : typeof rpcData.user?.email === "string"
-              ? rpcData.user.email.trim().toLowerCase()
-              : "";
-        if (firebaseUsersUpdated === 0 && targetEmail && targetEmail !== "abd362103@gmail.com") {
-          try {
-            const fbUser = await admin.auth().getUserByEmail(targetEmail);
-            if (fbUser?.uid && !updatedSet.has(fbUser.uid)) {
-              await admin.auth().updateUser(fbUser.uid, { disabled: nextIsBanned });
-              if (nextIsBanned) {
-                await admin.auth().revokeRefreshTokens(fbUser.uid);
-              }
-              firebaseUsersUpdated += 1;
-            }
-          } catch (fbErr: any) {
-            if (fbErr?.code !== "auth/user-not-found") {
-              console.warn(`Firebase getUserByEmail/updateUser warning:`, fbErr?.message || fbErr);
-            }
+          } catch (authUpdErr: any) {
+            console.warn(`Supabase Auth updateUserById warning (${uid}):`, authUpdErr?.message || authUpdErr);
           }
         }
       }
@@ -747,10 +650,7 @@ serve(async (req) => {
         JSON.stringify({
           success: true,
           user: rpcData.user,
-          firebase_users_updated: firebaseUsersUpdated,
-          firebase_sync_skipped: !firebaseAdminReady && nextIsBanned !== null,
-          firebase_sync_warning:
-            !firebaseAdminReady && nextIsBanned !== null ? firebaseInitError : null,
+          auth_users_updated: authUsersUpdated,
         }),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );

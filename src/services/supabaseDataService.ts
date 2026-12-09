@@ -3,7 +3,10 @@ import {
   supabaseUrl,
   supabaseAnonKey,
   isSupabaseConfigured,
-  getValidatedFirebaseIdToken,
+  getCurrentAuthUid,
+  getCurrentAuthEmail,
+  isCurrentAuthEmailVerified,
+  getSupabaseAccessToken,
   formatSupabaseError,
   classifyCreateCardError,
   CreateCardDiagnosticException,
@@ -18,7 +21,6 @@ import {
   getEffectiveSessionUserId,
   isCurrentEffectiveUserId,
 } from './supabase';
-import { auth } from './firebase';
 import {
   assertSafePersistedImageUrl,
   deleteImageFromStorage,
@@ -1050,8 +1052,8 @@ export class SupabaseDataService {
 
   private assertAuthenticatedSession(action = 'تنفيذ هذا الإجراء'): void {
     this.assertSupabaseConfigured();
-    if (!auth?.currentUser) {
-      throw new Error(`يجب تسجيل الدخول بحساب Firebase موثق قبل ${action}.`);
+    if (!getCurrentAuthUid()) {
+      throw new Error(`يجب تسجيل الدخول بحساب موثق قبل ${action}.`);
     }
   }
 
@@ -1090,6 +1092,20 @@ export class SupabaseDataService {
   // ==========================================================================
   // Users & Strict Firebase UID Identity Synchronization
   // ==========================================================================
+
+  public async syncSupabaseUser(
+    account: UserAccount,
+    hints?: {
+      defaultAvatar?: string;
+      overrideName?: string;
+      overrideAvatar?: string;
+      fbDisplayName?: string;
+      fbPhotoUrl?: string;
+      fbEmail?: string;
+    }
+  ): Promise<UserAccount> {
+    return this.syncFirebaseUser(account, hints);
+  }
 
   public async syncFirebaseUser(
     account: UserAccount,
@@ -1262,7 +1278,7 @@ export class SupabaseDataService {
       !isSupabaseConfigured ||
       !userId ||
       !isCurrentEffectiveUserId(userId) ||
-      !auth?.currentUser?.emailVerified
+      !isCurrentAuthEmailVerified()
     ) {
       return () => {};
     }
@@ -1302,36 +1318,68 @@ export class SupabaseDataService {
     void fetchSelfProfile(false);
     const poller = createAdaptivePoller(() => void fetchSelfProfile(false), POLL_INTERVAL_MS);
 
-    const channel = supabase
-      .channel(`user-self-${userId}-${Math.random().toString(36).slice(2, 6)}`)
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'users', filter: `id=eq.${userId}` },
-        () => {
-          void fetchSelfProfile(true);
-        }
-      )
-      .subscribe((status) => {
-        if (!active) return;
-        if (status === 'SUBSCRIBED') {
-          poller.setIntervalMs(HEALTHY_BACKUP_POLL_MS);
-        } else {
-          poller.setIntervalMs(POLL_INTERVAL_MS);
-        }
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    void (async () => {
+      const jwtReady = await this.ensureRealtimeJwtReady({
+        requireAuth: true,
+        expectedUid: getCurrentAuthUid() || userId,
       });
+      if (!active || !jwtReady) return;
+
+      const createdChannel = supabase
+        .channel(`user-self-${userId}-${Math.random().toString(36).slice(2, 6)}`)
+        .on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'users', filter: `id=eq.${userId}` },
+          () => {
+            void fetchSelfProfile(true);
+          }
+        )
+        .subscribe((status) => {
+          if (!active) return;
+          if (status === 'SUBSCRIBED') {
+            poller.setIntervalMs(HEALTHY_BACKUP_POLL_MS);
+          } else {
+            poller.setIntervalMs(POLL_INTERVAL_MS);
+          }
+        });
+      if (!active) {
+        void supabase.removeChannel(createdChannel);
+        return;
+      }
+      channel = createdChannel;
+    })();
 
     return () => {
       active = false;
       pendingRefetch = false;
       poller.stop();
-      void supabase.removeChannel(channel);
+      if (channel) {
+        void supabase.removeChannel(channel);
+        channel = null;
+      }
     };
+  }
+
+  private async ensureRealtimeJwtReady(options?: {
+    requireAuth?: boolean;
+    expectedUid?: string;
+  }): Promise<boolean> {
+    if (!isSupabaseConfigured) return false;
+    const currentUid = getCurrentAuthUid();
+    if (!currentUid) {
+      return !options?.requireAuth;
+    }
+    const authSync = await syncSupabaseRealtimeAuth({
+      expectedUid: options?.expectedUid || currentUid,
+    });
+    return authSync.authenticated;
   }
 
   public subscribeToUsers(callback: (users: UserAccount[]) => void, onError?: (err: Error) => void) {
     this.userListeners.add(callback);
 
-    if (!isSupabaseConfigured || !auth?.currentUser || !auth.currentUser.emailVerified) {
+    if (!isSupabaseConfigured || !getCurrentAuthUid() || !isCurrentAuthEmailVerified()) {
       callback(this.usersCache);
       return () => {
         this.userListeners.delete(callback);
@@ -1376,26 +1424,43 @@ export class SupabaseDataService {
     void fetchUsers(false);
     const poller = createAdaptivePoller(() => void fetchUsers(false), POLL_INTERVAL_MS);
 
-    const channel = supabase
-      .channel(`users-realtime-${Math.random().toString(36).slice(2, 7)}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, () => {
-        void fetchUsers(true);
-      })
-      .subscribe((status) => {
-        if (!active) return;
-        if (status === 'SUBSCRIBED') {
-          poller.setIntervalMs(HEALTHY_BACKUP_POLL_MS);
-        } else {
-          poller.setIntervalMs(POLL_INTERVAL_MS);
-        }
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    void (async () => {
+      const jwtReady = await this.ensureRealtimeJwtReady({
+        requireAuth: true,
+        expectedUid: getCurrentAuthUid() || undefined,
       });
+      if (!active || !jwtReady) return;
+
+      const createdChannel = supabase
+        .channel(`users-realtime-${Math.random().toString(36).slice(2, 7)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, () => {
+          void fetchUsers(true);
+        })
+        .subscribe((status) => {
+          if (!active) return;
+          if (status === 'SUBSCRIBED') {
+            poller.setIntervalMs(HEALTHY_BACKUP_POLL_MS);
+          } else {
+            poller.setIntervalMs(POLL_INTERVAL_MS);
+          }
+        });
+      if (!active) {
+        void supabase.removeChannel(createdChannel);
+        return;
+      }
+      channel = createdChannel;
+    })();
 
     return () => {
       active = false;
       pendingRefetch = false;
       this.userListeners.delete(callback);
       poller.stop();
-      void supabase.removeChannel(channel);
+      if (channel) {
+        void supabase.removeChannel(channel);
+        channel = null;
+      }
     };
   }
 
@@ -1406,25 +1471,20 @@ export class SupabaseDataService {
     if (!isSupabaseConfigured || !supabaseUrl) {
       return { available: false };
     }
-    const fbUser = auth?.currentUser;
-    if (!fbUser) {
-      throw new Error('Firebase authentication required');
+    if (!getCurrentAuthUid()) {
+      throw new Error('Authentication required');
     }
 
-    let idToken = '';
-    try {
-      idToken = await fbUser.getIdToken(true);
-    } catch {
-      idToken = await fbUser.getIdToken();
-    }
-    if (!idToken) {
-      throw new Error('Firebase authentication required');
+    const accessToken =
+      (await getSupabaseAccessToken(false)) || (await getSupabaseAccessToken(true));
+    if (!accessToken) {
+      throw new Error('Authentication required');
     }
 
     const functionUrl = `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/admin-sync-action`;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
+      Authorization: `Bearer ${accessToken}`,
     };
     if (supabaseAnonKey) {
       headers.apikey = supabaseAnonKey;
@@ -1474,7 +1534,7 @@ export class SupabaseDataService {
       if (
         options?.allowUnconfiguredFallback &&
         res.status >= 500 &&
-        /FIREBASE_SERVICE_ACCOUNT|Server configuration error/i.test(serverMessage)
+        /SUPABASE_SERVICE_ROLE_KEY|Server configuration error/i.test(serverMessage)
       ) {
         console.warn(
           '[TestHub] admin-sync-action missing server secret, falling back to atomic RPC:',
@@ -1680,11 +1740,11 @@ export class SupabaseDataService {
     }
 
     const cached = this.usersCache.find((u) => u.id === userId);
-    const verifiedFbEmail = isCurrentEffectiveUserId(userId)
-      ? (auth?.currentUser?.email || auth?.currentUser?.providerData?.[0]?.email || '').trim().toLowerCase()
+    const verifiedAuthEmail = isCurrentEffectiveUserId(userId)
+      ? (getCurrentAuthEmail() || '').trim().toLowerCase()
       : '';
-    const resolvedEmail = verifiedFbEmail || email || cached?.email || auth?.currentUser?.email || '';
-    const resolvedVerified = cached?.isEmailVerified ?? Boolean(auth?.currentUser?.emailVerified);
+    const resolvedEmail = verifiedAuthEmail || email || cached?.email || getCurrentAuthEmail() || '';
+    const resolvedVerified = cached?.isEmailVerified ?? isCurrentAuthEmailVerified();
 
     const { data: existingRow, error: existingErr } = await supabase
       .from('users')
@@ -1781,7 +1841,7 @@ export class SupabaseDataService {
       baseRows = data;
     }
 
-    if (options?.preferAdminRpc && auth?.currentUser?.emailVerified) {
+    if (options?.preferAdminRpc && isCurrentAuthEmailVerified()) {
       try {
         const { data: adminRows, error: adminErr } = await supabase.rpc('admin_get_all_cards');
         if (!adminErr && Array.isArray(adminRows) && adminRows.length >= baseRows.length) {
@@ -1832,7 +1892,9 @@ export class SupabaseDataService {
         if (!active) return;
         callback(mapped);
       } catch (err: any) {
-        if (active) onError?.(err instanceof Error ? err : new Error('تعذر جلب التطبيقات.'));
+        if (active && !(err instanceof AuthSyncDiagnosticError)) {
+          onError?.(err instanceof Error ? err : new Error('تعذر جلب التطبيقات.'));
+        }
       } finally {
         isFetching = false;
         if (active && pendingRefetch) {
@@ -1845,26 +1907,43 @@ export class SupabaseDataService {
     void fetchCards(false);
     const poller = createAdaptivePoller(() => void fetchCards(false), POLL_INTERVAL_MS);
 
-    const channel = supabase
-      .channel(`cards-realtime-${Math.random().toString(36).slice(2, 7)}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cards' }, () => {
-        void fetchCards(true);
-      })
-      .subscribe((status) => {
-        if (!active) return;
-        if (status === 'SUBSCRIBED') {
-          poller.setIntervalMs(HEALTHY_BACKUP_POLL_MS);
-        } else {
-          poller.setIntervalMs(POLL_INTERVAL_MS);
-        }
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    void (async () => {
+      const jwtReady = await this.ensureRealtimeJwtReady({
+        requireAuth: false,
+        expectedUid: getCurrentAuthUid() || undefined,
       });
+      if (!active || !jwtReady) return;
+
+      const createdChannel = supabase
+        .channel(`cards-realtime-${Math.random().toString(36).slice(2, 7)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'cards' }, () => {
+          void fetchCards(true);
+        })
+        .subscribe((status) => {
+          if (!active) return;
+          if (status === 'SUBSCRIBED') {
+            poller.setIntervalMs(HEALTHY_BACKUP_POLL_MS);
+          } else {
+            poller.setIntervalMs(POLL_INTERVAL_MS);
+          }
+        });
+      if (!active) {
+        void supabase.removeChannel(createdChannel);
+        return;
+      }
+      channel = createdChannel;
+    })();
 
     return () => {
       active = false;
       pendingRefetch = false;
       this.cardListeners.delete(callback);
       poller.stop();
-      void supabase.removeChannel(channel);
+      if (channel) {
+        void supabase.removeChannel(channel);
+        channel = null;
+      }
     };
   }
 
@@ -1882,7 +1961,7 @@ export class SupabaseDataService {
     return publishIndividualCardWithDeps(
       {
         assertAuthenticatedSession: (action) => this.assertAuthenticatedSession(action),
-        isEmailVerified: () => Boolean(auth?.currentUser?.emailVerified),
+        isEmailVerified: () => isCurrentAuthEmailVerified(),
         callPublishRpc: async (args) =>
           supabase.rpc('publish_individual_card_atomic', args),
         onCardPublished: (card) => this.upsertCardCache(card),
@@ -2302,7 +2381,7 @@ export class SupabaseDataService {
       !isSupabaseConfigured ||
       !userId ||
       !isCurrentEffectiveUserId(userId) ||
-      !auth?.currentUser?.emailVerified
+      !isCurrentAuthEmailVerified()
     ) {
       return () => {};
     }
@@ -2318,47 +2397,64 @@ export class SupabaseDataService {
     };
 
     const poller = createAdaptivePoller(trigger, POLL_INTERVAL_MS);
-    const channel = supabase
-      .channel(`star-system-${userId}-${Math.random().toString(36).slice(2, 6)}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'user_wallets', filter: `user_id=eq.${userId}` },
-        trigger
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'individual_test_tasks' },
-        trigger
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'individual_proofs' },
-        trigger
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'star_system_settings' },
-        trigger
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'user_violations', filter: `user_id=eq.${userId}` },
-        trigger
-      )
-      .subscribe((status) => {
-        if (!active) return;
-        if (status === 'SUBSCRIBED') {
-          poller.setIntervalMs(HEALTHY_BACKUP_POLL_MS);
-        } else {
-          poller.setIntervalMs(POLL_INTERVAL_MS);
-        }
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    void (async () => {
+      const jwtReady = await this.ensureRealtimeJwtReady({
+        requireAuth: true,
+        expectedUid: getCurrentAuthUid() || userId,
       });
+      if (!active || !jwtReady) return;
+
+      const createdChannel = supabase
+        .channel(`star-system-${userId}-${Math.random().toString(36).slice(2, 6)}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'user_wallets', filter: `user_id=eq.${userId}` },
+          trigger
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'individual_test_tasks' },
+          trigger
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'individual_proofs' },
+          trigger
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'star_system_settings' },
+          trigger
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'user_violations', filter: `user_id=eq.${userId}` },
+          trigger
+        )
+        .subscribe((status) => {
+          if (!active) return;
+          if (status === 'SUBSCRIBED') {
+            poller.setIntervalMs(HEALTHY_BACKUP_POLL_MS);
+          } else {
+            poller.setIntervalMs(POLL_INTERVAL_MS);
+          }
+        });
+      if (!active) {
+        void supabase.removeChannel(createdChannel);
+        return;
+      }
+      channel = createdChannel;
+    })();
 
     return () => {
       active = false;
       if (debounceTimer) clearTimeout(debounceTimer);
       poller.stop();
-      void supabase.removeChannel(channel);
+      if (channel) {
+        void supabase.removeChannel(channel);
+        channel = null;
+      }
     };
   }
 
@@ -2400,7 +2496,9 @@ export class SupabaseDataService {
         this.reviewsCache = mapped;
         callback(mapped);
       } catch (err: any) {
-        if (active) onError?.(err instanceof Error ? err : new Error('تعذر جلب التقييمات.'));
+        if (active && !(err instanceof AuthSyncDiagnosticError)) {
+          onError?.(err instanceof Error ? err : new Error('تعذر جلب التقييمات.'));
+        }
       } finally {
         isFetching = false;
         if (active && pendingRefetch) {
@@ -2413,26 +2511,43 @@ export class SupabaseDataService {
     void fetchReviews(false);
     const poller = createAdaptivePoller(() => void fetchReviews(false), POLL_INTERVAL_MS);
 
-    const channel = supabase
-      .channel(`reviews-realtime-${Math.random().toString(36).slice(2, 7)}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'reviews' }, () => {
-        void fetchReviews(true);
-      })
-      .subscribe((status) => {
-        if (!active) return;
-        if (status === 'SUBSCRIBED') {
-          poller.setIntervalMs(HEALTHY_BACKUP_POLL_MS);
-        } else {
-          poller.setIntervalMs(POLL_INTERVAL_MS);
-        }
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    void (async () => {
+      const jwtReady = await this.ensureRealtimeJwtReady({
+        requireAuth: false,
+        expectedUid: getCurrentAuthUid() || undefined,
       });
+      if (!active || !jwtReady) return;
+
+      const createdChannel = supabase
+        .channel(`reviews-realtime-${Math.random().toString(36).slice(2, 7)}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'reviews' }, () => {
+          void fetchReviews(true);
+        })
+        .subscribe((status) => {
+          if (!active) return;
+          if (status === 'SUBSCRIBED') {
+            poller.setIntervalMs(HEALTHY_BACKUP_POLL_MS);
+          } else {
+            poller.setIntervalMs(POLL_INTERVAL_MS);
+          }
+        });
+      if (!active) {
+        void supabase.removeChannel(createdChannel);
+        return;
+      }
+      channel = createdChannel;
+    })();
 
     return () => {
       active = false;
       pendingRefetch = false;
       this.reviewListeners.delete(callback);
       poller.stop();
-      void supabase.removeChannel(channel);
+      if (channel) {
+        void supabase.removeChannel(channel);
+        channel = null;
+      }
     };
   }
 
@@ -2445,7 +2560,7 @@ export class SupabaseDataService {
       !isSupabaseConfigured ||
       !userId ||
       !isCurrentEffectiveUserId(userId) ||
-      !auth?.currentUser?.emailVerified
+      !isCurrentAuthEmailVerified()
     ) {
       callback([]);
       return () => {};
@@ -2505,8 +2620,11 @@ export class SupabaseDataService {
 
     void (async () => {
       try {
-        await syncSupabaseRealtimeAuth({ expectedUid: auth?.currentUser?.uid || userId });
-        if (!active) return;
+        const jwtReady = await this.ensureRealtimeJwtReady({
+          requireAuth: true,
+          expectedUid: getCurrentAuthUid() || userId,
+        });
+        if (!active || !jwtReady) return;
         const createdChannel = supabase
           .channel(`notifs-realtime-${userId}-${Math.random().toString(36).slice(2, 6)}`)
           .on(
@@ -2665,7 +2783,7 @@ export class SupabaseDataService {
           border_width: clean.borderWidth,
           duration_seconds: clean.durationSeconds,
           updated_at: new Date().toISOString(),
-          updated_by: getEffectiveSessionUserId() || auth?.currentUser?.uid || null,
+          updated_by: getEffectiveSessionUserId() || getCurrentAuthUid() || null,
         },
         { onConflict: 'id' }
       );
@@ -2684,32 +2802,51 @@ export class SupabaseDataService {
       return () => {};
     }
 
-    const channel = supabase
-      .channel('app-ui-announcement-marquee')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'app_ui_settings',
-          filter: 'id=eq.announcement_marquee',
-        },
-        (payload) => {
-          if (payload.eventType === 'DELETE') {
-            callback(DEFAULT_ANNOUNCEMENT_MARQUEE_SETTINGS);
-            return;
+    let active = true;
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    void (async () => {
+      const jwtReady = await this.ensureRealtimeJwtReady({
+        requireAuth: false,
+        expectedUid: getCurrentAuthUid() || undefined,
+      });
+      if (!active || !jwtReady) return;
+
+      const createdChannel = supabase
+        .channel('app-ui-announcement-marquee')
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'app_ui_settings',
+            filter: 'id=eq.announcement_marquee',
+          },
+          (payload) => {
+            if (payload.eventType === 'DELETE') {
+              callback(DEFAULT_ANNOUNCEMENT_MARQUEE_SETTINGS);
+              return;
+            }
+            if (payload.new && typeof payload.new === 'object') {
+              callback(
+                normalizeAnnouncementMarqueeSettings(payload.new as Record<string, unknown>)
+              );
+            }
           }
-          if (payload.new && typeof payload.new === 'object') {
-            callback(
-              normalizeAnnouncementMarqueeSettings(payload.new as Record<string, unknown>)
-            );
-          }
-        }
-      )
-      .subscribe();
+        )
+        .subscribe();
+      if (!active) {
+        void supabase.removeChannel(createdChannel);
+        return;
+      }
+      channel = createdChannel;
+    })();
 
     return () => {
-      void supabase.removeChannel(channel);
+      active = false;
+      if (channel) {
+        void supabase.removeChannel(channel);
+        channel = null;
+      }
     };
   }
 }

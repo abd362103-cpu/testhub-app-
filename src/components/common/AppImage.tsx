@@ -23,8 +23,10 @@ import {
   StorageBucketName,
   StorageSignedFailureCategory,
 } from '../../services/imageService';
-import { auth } from '../../services/firebase';
-import { getEffectiveSessionUserId } from '../../services/supabase';
+import {
+  getCurrentAuthUid,
+  getEffectiveSessionUserId,
+} from '../../services/supabase';
 import { AppImageDiagnosticInfo, AppImageLoadStatus } from '../../types';
 
 interface AppImageProps {
@@ -58,7 +60,7 @@ let lastAppImageCacheUid: string | null = null;
 
 function getCurrentAppImageAuthUid(): string {
   try {
-    const uid = getEffectiveSessionUserId() || auth?.currentUser?.uid;
+    const uid = getEffectiveSessionUserId() || getCurrentAuthUid();
     return typeof uid === 'string' && uid.trim() ? uid.trim() : 'anon';
   } catch {
     return 'anon';

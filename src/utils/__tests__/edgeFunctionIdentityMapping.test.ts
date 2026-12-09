@@ -9,31 +9,27 @@ function readProjectFile(relPath: string): string {
 }
 
 describe('Edge Function link-identity & Storage/Client Security Invariants', () => {
-  it('enforces real Firebase Admin RS256 verification without unauthenticated fallback and restricts CORS', () => {
+  it('enforces native Supabase Auth JWT verification without Firebase Admin or unauthenticated fallback and restricts CORS', () => {
     const edgeFn = readProjectFile('supabase/functions/link-identity/index.ts');
 
-    // Must verify ID token cryptographically with revocation check
-    expect(edgeFn).toContain('admin.auth().verifyIdToken(idToken, true)');
-    expect(edgeFn).toContain('admin.credential.cert(parsed)');
-
-    // Must NOT fall back to initializing Firebase Admin without a service account certificate
-    expect(edgeFn).not.toMatch(/initializeApp\s*\(\s*\{\s*projectId/i);
+    // Must verify Supabase Auth session server-side via service_role client
+    expect(edgeFn).toContain('supabaseAdmin.auth.getUser(accessToken)');
+    expect(edgeFn).not.toContain('firebase-admin');
+    expect(edgeFn).not.toContain('admin.auth().verifyIdToken');
 
     // Must NOT permit wildcard CORS
     expect(edgeFn).not.toContain('"Access-Control-Allow-Origin": "*"');
     expect(edgeFn).toContain('ALLOWED_ORIGINS');
 
-    // Must validate project aud/iss, non-anonymous provider, verified email, and recovery_key bounds
-    expect(edgeFn).toContain('decodedToken.aud !== expectedProjectId');
-    expect(edgeFn).toContain('decodedToken.iss !== expectedIssuer');
-    expect(edgeFn).toContain('decodedToken.firebase?.sign_in_provider');
-    expect(edgeFn).toContain('signInProvider === "anonymous"');
-    expect(edgeFn).toContain('Boolean(decodedToken.email_verified)');
+    // Must reject anonymous / unverified callers and validate recovery_key bounds
+    expect(edgeFn).toContain('authUser.is_anonymous');
+    expect(edgeFn).toContain('authUser.app_metadata?.provider === "anonymous"');
+    expect(edgeFn).toContain('Boolean(authUser.email_confirmed_at)');
     expect(edgeFn).toContain('recoveryKey.length < 16');
 
     // Must NEVER trust client-supplied UID or target_user_id or fall back to email-only linking
     expect(edgeFn).toContain('supabaseAdmin.rpc("secure_link_admin_identity"');
-    expect(edgeFn).toContain('p_firebase_uid: newFirebaseUid');
+    expect(edgeFn).toContain('p_firebase_uid: newAuthUid');
     expect(edgeFn).not.toMatch(/body\.target_user_id|target_user_id\s*:/);
     expect(edgeFn).not.toContain('admin_link_identity');
     expect(edgeFn).not.toContain('abd362103@gmail.com');
@@ -50,8 +46,8 @@ describe('Edge Function link-identity & Storage/Client Security Invariants', () 
     expect(adminModal).not.toContain('testhub-project-archive.zip');
     expect(adminModal).not.toContain('handleDownloadProjectArchive');
 
-    const firebaseClient = readProjectFile('src/services/firebase.ts');
-    expect(firebaseClient).not.toContain('firebase/firestore');
+    expect(fs.existsSync(path.resolve(ROOT, 'src/services/firebase.ts'))).toBe(false);
+    expect(fs.existsSync(path.resolve(ROOT, 'src/services/firebaseDataService.ts'))).toBe(false);
 
     const supabaseClient = readProjectFile('src/services/supabase.ts');
     expect(supabaseClient).not.toContain('SERVICE_ROLE');
@@ -63,7 +59,7 @@ describe('Edge Function link-identity & Storage/Client Security Invariants', () 
     expect(imageService).toContain('isCurrentEffectiveUserId');
 
     const appContext = readProjectFile('src/context/AppContext.tsx');
-    expect(appContext).toContain('syncedFbUidRef');
+    expect(appContext).toContain('syncedAuthUidRef');
     expect(appContext).toContain('getEffectiveSessionUserId');
   });
 });

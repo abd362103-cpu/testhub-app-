@@ -1,47 +1,10 @@
 // ============================================================================
 // Supabase Edge Function: link-identity
-// Hardened Identity Linking: Cryptographic Firebase ID Token Verification + Atomic RPC
+// Hardened Identity Linking: Native Supabase Auth JWT Verification + Atomic RPC
 // ============================================================================
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.8";
-import admin from "npm:firebase-admin@11.11.0";
-
-const rawServiceAccount = (Deno.env.get("FIREBASE_SERVICE_ACCOUNT") ?? "").trim();
-let serviceAccountProjectId = "";
-let firebaseInitError: string | null = null;
-
-if (!rawServiceAccount) {
-  firebaseInitError = "Missing FIREBASE_SERVICE_ACCOUNT secret";
-} else {
-  try {
-    const parsed = JSON.parse(rawServiceAccount);
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      !parsed.project_id ||
-      !parsed.private_key ||
-      !parsed.client_email
-    ) {
-      firebaseInitError = "Invalid FIREBASE_SERVICE_ACCOUNT certificate fields";
-    } else {
-      serviceAccountProjectId = String(parsed.project_id).trim();
-      if (!admin.apps.length) {
-        admin.initializeApp({
-          credential: admin.credential.cert(parsed),
-        });
-      }
-    }
-  } catch {
-    firebaseInitError = "Malformed FIREBASE_SERVICE_ACCOUNT JSON";
-  }
-}
-
-const expectedProjectId = (
-  Deno.env.get("FIREBASE_PROJECT_ID") ||
-  serviceAccountProjectId ||
-  "testhub-50e79"
-).trim();
 
 const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim();
 const supabaseServiceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
@@ -105,7 +68,7 @@ serve(async (req) => {
     });
   }
 
-  if (firebaseInitError || !supabaseAdmin) {
+  if (!supabaseAdmin) {
     return new Response(JSON.stringify({ error: "Server configuration error" }), {
       status: 500,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -121,9 +84,9 @@ serve(async (req) => {
       });
     }
 
-    const idToken = authHeader.slice(7).trim();
-    if (!idToken) {
-      return new Response(JSON.stringify({ error: "Empty Firebase ID Token" }), {
+    const accessToken = authHeader.slice(7).trim();
+    if (!accessToken) {
+      return new Response(JSON.stringify({ error: "Empty Supabase Auth session token" }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -151,37 +114,32 @@ serve(async (req) => {
       });
     }
 
-    // 1. Cryptographically verify Firebase ID Token (RS256 + revocation check)
-    let decodedToken;
-    try {
-      decodedToken = await admin.auth().verifyIdToken(idToken, true);
-    } catch {
-      return new Response(JSON.stringify({ error: "Invalid or expired Firebase ID Token" }), {
+    // 1. Server-verified Supabase Auth session check (never trusts client UID)
+    const {
+      data: { user: authUser },
+      error: authErr,
+    } = await supabaseAdmin.auth.getUser(accessToken);
+
+    if (authErr || !authUser) {
+      return new Response(JSON.stringify({ error: "Invalid or expired Supabase Auth session token" }), {
         status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const expectedIssuer = `https://securetoken.google.com/${expectedProjectId}`;
-    if (decodedToken.aud !== expectedProjectId || decodedToken.iss !== expectedIssuer) {
-      return new Response(JSON.stringify({ error: "Firebase token project mismatch" }), {
-        status: 401,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-
-    const signInProvider = decodedToken.firebase?.sign_in_provider;
-    if (signInProvider === "anonymous") {
+    const isAnonymous =
+      Boolean(authUser.is_anonymous) || authUser.app_metadata?.provider === "anonymous";
+    if (isAnonymous) {
       return new Response(JSON.stringify({ error: "Anonymous accounts are not permitted" }), {
         status: 403,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const newFirebaseUid = (decodedToken.uid || "").trim();
-    const verifiedEmail = (decodedToken.email || "").trim();
-    const emailVerified = Boolean(decodedToken.email_verified);
-    if (!newFirebaseUid || !verifiedEmail || !emailVerified) {
+    const newAuthUid = String(authUser.id || "").trim();
+    const verifiedEmail = String(authUser.email || "").trim();
+    const emailVerified = Boolean(authUser.email_confirmed_at);
+    if (!newAuthUid || !verifiedEmail || !emailVerified) {
       return new Response(JSON.stringify({ error: "Verified email and UID are required" }), {
         status: 403,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -190,7 +148,7 @@ serve(async (req) => {
 
     // 2. Invoke atomic PostgreSQL RPC via service_role only (never accepts client target_user_id)
     const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc("secure_link_admin_identity", {
-      p_firebase_uid: newFirebaseUid,
+      p_firebase_uid: newAuthUid,
       p_recovery_key: recoveryKey,
     });
 

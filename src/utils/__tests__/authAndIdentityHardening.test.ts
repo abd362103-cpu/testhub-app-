@@ -21,8 +21,6 @@ import {
   setResolvedSessionIdentity,
   verifyFirebaseTokenHasAuthenticatedRole,
 } from '../../services/supabase';
-import { buildMergedAuthenticatedClaims } from '../../../functions/src/claims';
-import { backfillAuthenticatedRoleClaims } from '../../../scripts/backfill-firebase-role-claim';
 import type { UserAccount } from '../../types';
 
 function makeBaseAccount(overrides?: Partial<UserAccount>): UserAccount {
@@ -673,11 +671,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     expect(executableSql027).not.toMatch(/UPDATE\s+public\.users\s+SET\s+id\b/i);
     expect(executableSql027).not.toContain('schema_migrations');
 
-    const fbServiceTs = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/services/firebaseDataService.ts'),
-      'utf8'
-    );
-    expect(fbServiceTs).not.toContain('if (isIdentityConflictError(err))');
+    expect(fs.existsSync(path.resolve(process.cwd(), 'src/services/firebaseDataService.ts'))).toBe(false);
 
     const appContextTs = fs.readFileSync(
       path.resolve(process.cwd(), 'src/context/AppContext.tsx'),
@@ -747,93 +741,12 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     expect(verified.claims.role).toBe('authenticated');
   });
 
-  it('verifies Firebase Custom Claims merger, blocking triggers, and paginated admin backfill without privilege escalation', async () => {
-    // 1. Claims helper preserves existing claims and never grants admin flags
-    const mergedNew = buildMergedAuthenticatedClaims({ tier: 'pro', locale: 'ar' });
-    expect(mergedNew).toEqual({
-      claims: { tier: 'pro', locale: 'ar', role: 'authenticated' },
-      changed: true,
-    });
-    expect(mergedNew.claims).not.toHaveProperty('admin');
-    expect(mergedNew.claims).not.toHaveProperty('is_admin');
-
-    const alreadySet = buildMergedAuthenticatedClaims({ role: 'authenticated', badge: 'tester' });
-    expect(alreadySet).toEqual({
-      claims: { role: 'authenticated', badge: 'tester' },
-      changed: false,
-    });
-
-    // 2. Paginated backfill across multiple pages, skipping already-migrated users and preserving claims
-    const updates: Array<{ uid: string; claims: Record<string, unknown> }> = [];
-    const mockAuthClient = {
-      listUsers: vi
-        .fn()
-        .mockResolvedValueOnce({
-          users: [
-            { uid: 'u1', email: 'u1@example.com', customClaims: { role: 'authenticated', plan: 'vip' } },
-            { uid: 'u2', email: 'u2@example.com', customClaims: { plan: 'free' } },
-          ],
-          pageToken: 'page_2',
-        })
-        .mockResolvedValueOnce({
-          users: [
-            { uid: 'u3', email: 'u3@example.com', customClaims: undefined },
-          ],
-          pageToken: undefined,
-        }),
-      setCustomUserClaims: vi.fn(async (uid: string, claims: Record<string, unknown>) => {
-        updates.push({ uid, claims });
-      }),
-    };
-
-    const summary = await backfillAuthenticatedRoleClaims(mockAuthClient, {
-      batchSize: 2,
-      dryRun: false,
-    });
-
-    expect(summary).toEqual({
-      dryRun: false,
-      totalScanned: 3,
-      updatedCount: 2,
-      skippedAlreadySetCount: 1,
-      failedCount: 0,
-      failures: [],
-    });
-    expect(updates).toEqual([
-      { uid: 'u2', claims: { plan: 'free', role: 'authenticated' } },
-      { uid: 'u3', claims: { role: 'authenticated' } },
-    ]);
-
-    // 3. Dry run scans without mutating
-    const drySetSpy = vi.fn();
-    const drySummary = await backfillAuthenticatedRoleClaims(
-      {
-        listUsers: vi.fn().mockResolvedValueOnce({
-          users: [{ uid: 'u_dry', customClaims: {} }],
-        }),
-        setCustomUserClaims: drySetSpy,
-      },
-      { dryRun: true }
-    );
-    expect(drySummary.dryRun).toBe(true);
-    expect(drySummary.updatedCount).toBe(1);
-    expect(drySetSpy).not.toHaveBeenCalled();
-
-    // 4. Functions & Firebase project configuration match testhub-50e79
-    const firebaserc = JSON.parse(
-      fs.readFileSync(path.resolve(process.cwd(), '.firebaserc'), 'utf8')
-    );
-    expect(firebaserc.projects?.default).toBe('testhub-50e79');
-
-    const functionsIndexTs = fs.readFileSync(
-      path.resolve(process.cwd(), 'functions/src/index.ts'),
-      'utf8'
-    );
-    expect(functionsIndexTs).toContain('beforeUserCreated');
-    expect(functionsIndexTs).toContain('beforeUserSignedIn');
-    expect(functionsIndexTs).toContain('injectRoleOnUserCreate');
-    expect(functionsIndexTs).toContain('injectRoleOnUserSignIn');
-    expect(functionsIndexTs).toContain('onAuthUserCreatedSetAuthenticatedRole');
+  it('verifies complete removal of legacy Firebase files and serverless functions', () => {
+    expect(fs.existsSync(path.resolve(process.cwd(), 'functions'))).toBe(false);
+    expect(fs.existsSync(path.resolve(process.cwd(), '.firebaserc'))).toBe(false);
+    expect(fs.existsSync(path.resolve(process.cwd(), 'firebase.json'))).toBe(false);
+    expect(fs.existsSync(path.resolve(process.cwd(), 'src/services/firebase.ts'))).toBe(false);
+    expect(fs.existsSync(path.resolve(process.cwd(), 'src/services/firebaseDataService.ts'))).toBe(false);
   });
 
   it('verifies migration 033 auto-creates user_wallets, enforces authenticated role, and preserves RLS & diagnostics', () => {
@@ -866,13 +779,7 @@ describe('UID-First Identity Sync & Card Publish Hardening', () => {
     );
     expect(workflowYml).toContain('20261209000033_testhub_google_auth_wallet_and_role_sync.sql');
 
-    // Static check: no secret service account credentials or JWT console logging in src/
-    const fbDataServiceTs = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/services/firebaseDataService.ts'),
-      'utf8'
-    );
-    expect(fbDataServiceTs).not.toContain('PRIVATE KEY');
-    expect(fbDataServiceTs).not.toMatch(/console\.log\([^)]*token/i);
+    expect(fs.existsSync(path.resolve(process.cwd(), 'src/services/firebaseDataService.ts'))).toBe(false);
   });
 
   it('verifies user_wallets initialization after RPC sync and blocks silently missing wallets', async () => {

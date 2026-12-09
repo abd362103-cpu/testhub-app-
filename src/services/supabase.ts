@@ -1,5 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
-import { auth, firebaseProjectId } from './firebase';
+import { createClient, type Session, type User as SupabaseAuthUser } from '@supabase/supabase-js';
 import type { CreateCardDiagnosticError, CreateCardErrorCategory, CreateCardStage } from '../types';
 
 export const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
@@ -102,6 +101,7 @@ function parseJwtMetadataSafe(token: string): ParsedJwtClaims | null {
 }
 
 export type AuthSyncStage =
+  | 'supabase_auth'
   | 'firebase_auth'
   | 'jwt_claims'
   | 'supabase_third_party_auth'
@@ -109,9 +109,10 @@ export type AuthSyncStage =
   | 'wallet_init';
 
 export const AUTH_SYNC_STAGE_LABELS: Record<AuthSyncStage, string> = {
+  supabase_auth: 'مصادقة Supabase Auth',
   firebase_auth: 'مصادقة Firebase Auth',
-  jwt_claims: 'التحقق من صلاحيات التوكن (Firebase JWT Claims)',
-  supabase_third_party_auth: 'ربط Firebase مع Supabase Third-Party Auth',
+  jwt_claims: 'التحقق من صلاحيات التوكن',
+  supabase_third_party_auth: 'مصادقة الجلسة في Supabase',
   rpc_sync_user: 'مزامنة المستخدم عبر دالة sync_verified_user_profile_atomic',
   wallet_init: 'التحقق من إنشاء محفظة المستخدم (user_wallets)',
 };
@@ -156,11 +157,30 @@ export class MissingAuthenticatedRoleClaimError extends AuthSyncDiagnosticError 
       userMessage:
         `رمز مصادقة Firebase ID Token لا يحتوي على الصلاحية المطلوبة ("role": "authenticated")؛ القيمة الحالية: ${roleDesc}. ` +
         'تم إيقاف المزامنة لأن Supabase سيعامل الطلب كـ anon ويرفض الوصول لجدول المستخدمين. ' +
-        'يرجى نشر دوال Firebase Custom Claims وتنفيذ سكريبت التحديث للحسابات الحالية لمشروع testhub-50e79.',
+        'تأكد من نشر دالة ensureAuthenticatedRole (v2 Callable) على مشروع testhub-50e79 ثم أعد تسجيل الدخول.',
       technicalReason: `Expected JWT claim role="authenticated", received ${roleDesc}`,
     });
     this.name = 'MissingAuthenticatedRoleClaimError';
     this.observedRole = observedRole;
+  }
+}
+
+export class EnsureAuthenticatedRoleCallError extends AuthSyncDiagnosticError {
+  constructor(rawCode?: string, rawReason?: string) {
+    const code = (rawCode || 'ENSURE_ROLE_FUNCTION_FAILED').trim();
+    const reason = sanitizeDiagnosticText(rawReason || '');
+    const lower = `${code} ${reason}`.toLowerCase();
+    const hint =
+      lower.includes('not-found') || lower.includes('404') || lower.includes('cors')
+        ? 'تأكد من نشر دالة ensureAuthenticatedRole (Firebase Functions v2) على مشروع testhub-50e79.'
+        : 'تعذر إتمام تعيين مطالبة role: "authenticated" عبر الخادم؛ تحقق من الاتصال وأعد المحاولة.';
+    super({
+      stage: 'jwt_claims',
+      code,
+      userMessage: `فشل استدعاء دالة ensureAuthenticatedRole لتجهيز صلاحية التوكن. ${hint}`,
+      technicalReason: reason || code,
+    });
+    this.name = 'EnsureAuthenticatedRoleCallError';
   }
 }
 
@@ -189,7 +209,7 @@ export async function verifyFirebaseTokenHasAuthenticatedRole(
     options?.retryDelaysMs && options.retryDelaysMs.length > 0
       ? options.retryDelaysMs
       : DEFAULT_CLAIM_RETRY_DELAYS_MS;
-  const expectedProjectId = (options?.expectedProjectId ?? firebaseProjectId ?? '').trim();
+  const expectedProjectId = (options?.expectedProjectId || 'testhub-50e79').trim();
 
   let lastClaims: ParsedJwtClaims | null = null;
   let lastRole: string | undefined = undefined;
@@ -222,35 +242,23 @@ export async function verifyFirebaseTokenHasAuthenticatedRole(
       });
     }
 
-    if (claims.sub && fbUser.uid && claims.sub !== fbUser.uid) {
+    if (!claims.sub || !fbUser.uid || claims.sub !== fbUser.uid) {
       throw new AuthSyncDiagnosticError({
         stage: 'jwt_claims',
         code: 'TOKEN_UID_MISMATCH',
-        userMessage: 'معرّف المستخدم داخل Firebase ID Token لا يطابق الجلسة النشطة.',
+        userMessage: 'معرّف المستخدم داخل Firebase ID Token غير موجود أو لا يطابق الجلسة النشطة.',
       });
     }
 
-    if (expectedProjectId && claims.aud && claims.aud !== expectedProjectId) {
+    if (expectedProjectId && (!claims.aud || claims.aud !== expectedProjectId)) {
       throw new AuthSyncDiagnosticError({
         stage: 'jwt_claims',
         code: 'TOKEN_PROJECT_MISMATCH',
-        userMessage: `رمز المصادقة صادر لمشروع Firebase (${claims.aud}) بدلاً من المشروع المطلوب (${expectedProjectId}).`,
+        userMessage: `رمز المصادقة صادر لمشروع Firebase (${claims.aud || 'غير محدد'}) بدلاً من المشروع المطلوب (${expectedProjectId}).`,
       });
     }
 
-    let resolvedRole = claims.role;
-    if (!resolvedRole && typeof fbUser.getIdTokenResult === 'function') {
-      try {
-        const res = await fbUser.getIdTokenResult(false);
-        const rawRole = res?.claims?.role;
-        if (typeof rawRole === 'string' && rawRole.trim()) {
-          resolvedRole = rawRole.trim();
-        }
-      } catch {
-        // Ignore optional getIdTokenResult failures when JWT payload was already inspected
-      }
-    }
-
+    const resolvedRole = claims.role;
     lastClaims = { ...claims, role: resolvedRole };
     lastRole = resolvedRole;
 
@@ -262,56 +270,12 @@ export async function verifyFirebaseTokenHasAuthenticatedRole(
   throw new MissingAuthenticatedRoleClaimError(lastRole ?? lastClaims?.role);
 }
 
-export async function getValidatedFirebaseIdToken(forceRefresh = false): Promise<string | null> {
-  const current = auth?.currentUser;
-  if (!current) return null;
-
-  try {
-    let token = await current.getIdToken(forceRefresh);
-    let claims = token ? parseJwtMetadataSafe(token) : null;
-
-    if (!claims) {
-      token = await current.getIdToken(true);
-      claims = token ? parseJwtMetadataSafe(token) : null;
-    }
-
-    if (!claims) {
-      throw new Error('Firebase ID Token format is invalid.');
-    }
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (!forceRefresh && claims.exp !== undefined && claims.exp <= nowSec + 45) {
-      token = await current.getIdToken(true);
-      claims = token ? parseJwtMetadataSafe(token) : null;
-      if (!claims) {
-        throw new Error('Refreshed Firebase ID Token format is invalid.');
-      }
-    }
-
-    if (claims.sub && claims.sub !== current.uid) {
-      throw new Error('Firebase ID Token subject mismatch.');
-    }
-
-    return token;
-  } catch (err) {
-    throw new Error(
-      err instanceof Error
-        ? `تعذر الحصول على رمز المصادقة (Firebase ID Token): ${sanitizeDiagnosticText(err.message)}`
-        : 'تعذر الحصول على رمز المصادقة (Firebase ID Token). يرجى تسجيل الدخول مجدداً.'
-    );
-  }
+export async function getValidatedFirebaseIdToken(_forceRefresh = false): Promise<string | null> {
+  return getSupabaseAccessToken(_forceRefresh);
 }
 
 export async function refreshFirebaseIdTokenForSupabase(): Promise<string> {
-  const current = auth?.currentUser;
-  if (!current?.uid) {
-    throw new Error('Firebase authentication required');
-  }
-  const token = await getValidatedFirebaseIdToken(true);
-  if (!token) {
-    throw new Error('Firebase authentication required');
-  }
-  return token;
+  return refreshSupabaseSessionToken();
 }
 
 const JWT_REJECTION_PATTERN =
@@ -355,11 +319,11 @@ async function fetchWithTimeout(
         signal: controller.signal,
       });
 
-      // If Supabase rejected an expired Firebase JWT while a Firebase user is signed in,
-      // attempt at most ONE forced Firebase token refresh. Never fall back to the anon key.
+      // If Supabase rejected an expired JWT while a Supabase user is signed in,
+      // attempt at most ONE session refresh. Never fall back to the anon key.
       if (
         (response.status === 401 || response.status === 400 || response.status === 403) &&
-        auth?.currentUser &&
+        activeAuthUid &&
         !(init?.body instanceof ReadableStream)
       ) {
         const sentBearer = extractBearerToken(init?.headers);
@@ -367,7 +331,7 @@ async function fetchWithTimeout(
           const bodyText = await response.clone().text().catch(() => '');
           if (JWT_REJECTION_PATTERN.test(bodyText)) {
             try {
-              const refreshedToken = await getValidatedFirebaseIdToken(true);
+              const refreshedToken = await getSupabaseAccessToken(true);
               if (refreshedToken && refreshedToken !== sentBearer) {
                 const retryHeaders = new Headers(init?.headers);
                 retryHeaders.set('Authorization', `Bearer ${refreshedToken}`);
@@ -413,69 +377,150 @@ async function fetchWithTimeout(
   throw new Error('تعذر الاتصال بالخادم السحابي. يرجى التحقق من اتصال الإنترنت وإعدادات Supabase.');
 }
 
-// Create a single supabase client that forwards verified Firebase ID tokens to Supabase.
-// Authenticated users MUST use their Firebase ID token (never downgraded to anon key).
+// Create a single supabase client using native Supabase Auth (PKCE + autoRefreshToken).
 export const supabase = createClient(
   supabaseUrl || 'https://placeholder.supabase.co',
   supabaseAnonKey || 'placeholder-anon-key',
   {
     auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+      flowType: 'pkce',
     },
-    accessToken: () => getValidatedFirebaseIdToken(false),
     global: {
       fetch: fetchWithTimeout,
     },
   }
 );
 
+let activeAuthUid: string | null = null;
+let activeAuthEmail: string | null = null;
+let activeAuthEmailVerified = false;
+let activeAuthIsAnonymous = false;
+
 let lastRealtimeAuthUid: string | null = null;
 let lastRealtimeAuthToken: string | null = null;
 let resolvedSessionIdentity: { fbUid: string; dbUserId: string } | null = null;
 
-export function setResolvedSessionIdentity(fbUid: string, dbUserId: string): void {
-  const cleanFb = (fbUid || '').trim();
+export function isSupabaseUserEmailVerified(user?: SupabaseAuthUser | null): boolean {
+  if (!user) return false;
+  if (user.is_anonymous || user.app_metadata?.provider === 'anonymous') return false;
+  return Boolean(user.email_confirmed_at);
+}
+
+export function setActiveSupabaseAuthSession(session: Session | null): void {
+  const user = session?.user ?? null;
+  if (!user || !user.id) {
+    activeAuthUid = null;
+    activeAuthEmail = null;
+    activeAuthEmailVerified = false;
+    activeAuthIsAnonymous = false;
+    return;
+  }
+  activeAuthUid = user.id.trim() || null;
+  activeAuthEmail = (user.email || '').trim().toLowerCase() || null;
+  activeAuthIsAnonymous =
+    Boolean(user.is_anonymous) || user.app_metadata?.provider === 'anonymous';
+  activeAuthEmailVerified = !activeAuthIsAnonymous && Boolean(user.email_confirmed_at);
+}
+
+export function getCurrentAuthUid(): string | null {
+  return activeAuthUid;
+}
+
+export function getCurrentAuthEmail(): string | null {
+  return activeAuthEmail;
+}
+
+export function isCurrentAuthEmailVerified(): boolean {
+  return Boolean(activeAuthUid && activeAuthEmailVerified && !activeAuthIsAnonymous);
+}
+
+export async function getSupabaseAccessToken(forceRefresh = false): Promise<string | null> {
+  if (!isSupabaseConfigured) return null;
+
+  try {
+    let session: Session | null = null;
+    if (forceRefresh) {
+      const { data, error } = await supabase.auth.refreshSession();
+      if (error || !data?.session) {
+        return null;
+      }
+      session = data.session;
+    } else {
+      const { data, error } = await supabase.auth.getSession();
+      if (error || !data?.session) {
+        return null;
+      }
+      session = data.session;
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (session.expires_at !== undefined && session.expires_at <= nowSec + 45) {
+        const refreshed = await supabase.auth.refreshSession();
+        if (!refreshed.error && refreshed.data?.session) {
+          session = refreshed.data.session;
+        }
+      }
+    }
+
+    setActiveSupabaseAuthSession(session);
+    if (!session?.user || session.user.is_anonymous || !session.user.email_confirmed_at) {
+      return null;
+    }
+    return session.access_token || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function refreshSupabaseSessionToken(): Promise<string> {
+  const token = await getSupabaseAccessToken(true);
+  if (!token) {
+    throw new Error('Authentication required');
+  }
+  return token;
+}
+
+export function setResolvedSessionIdentity(authUid: string, dbUserId: string): void {
+  const cleanAuth = (authUid || '').trim();
   const cleanDb = (dbUserId || '').trim();
-  if (!cleanFb || !cleanDb) return;
-  resolvedSessionIdentity = { fbUid: cleanFb, dbUserId: cleanDb };
+  if (!cleanAuth || !cleanDb) return;
+  resolvedSessionIdentity = { fbUid: cleanAuth, dbUserId: cleanDb };
 }
 
 export function clearResolvedSessionIdentity(): void {
   resolvedSessionIdentity = null;
 }
 
-export function hasResolvedSessionIdentityFor(fbUid?: string | null): boolean {
-  const activeFbUid = (fbUid ?? auth?.currentUser?.uid ?? '').trim();
-  if (!activeFbUid) return false;
-  return Boolean(resolvedSessionIdentity && resolvedSessionIdentity.fbUid === activeFbUid);
+export function hasResolvedSessionIdentityFor(authUid?: string | null): boolean {
+  const activeUid = (authUid ?? activeAuthUid ?? '').trim();
+  if (!activeUid) return false;
+  return Boolean(resolvedSessionIdentity && resolvedSessionIdentity.fbUid === activeUid);
 }
 
-export function getEffectiveSessionUserId(fallbackFbUid?: string | null): string | null {
-  const activeFbUid = (fallbackFbUid ?? auth?.currentUser?.uid ?? '').trim();
-  if (!activeFbUid) return null;
-  if (resolvedSessionIdentity && resolvedSessionIdentity.fbUid === activeFbUid) {
+export function getEffectiveSessionUserId(fallbackAuthUid?: string | null): string | null {
+  const activeUid = (fallbackAuthUid ?? activeAuthUid ?? '').trim();
+  if (!activeUid) return null;
+  if (resolvedSessionIdentity && resolvedSessionIdentity.fbUid === activeUid) {
     return resolvedSessionIdentity.dbUserId;
   }
-  return activeFbUid;
+  return activeUid;
 }
 
 export function isCurrentEffectiveUserId(targetUserId?: string | null): boolean {
   const cleanTarget = (targetUserId || '').trim();
-  const activeFbUid = (auth?.currentUser?.uid || '').trim();
-  if (!cleanTarget || !activeFbUid) return false;
-  if (cleanTarget === activeFbUid) return true;
+  const activeUid = (activeAuthUid || '').trim();
+  if (!cleanTarget || !activeUid) return false;
+  if (cleanTarget === activeUid) return true;
   return Boolean(
     resolvedSessionIdentity &&
-      resolvedSessionIdentity.fbUid === activeFbUid &&
+      resolvedSessionIdentity.fbUid === activeUid &&
       resolvedSessionIdentity.dbUserId === cleanTarget
   );
 }
 
 /**
- * Synchronizes the verified Firebase ID token with Supabase Realtime WebSocket
- * using the installed @supabase/supabase-js v2.119.0 `realtime.setAuth()` API.
+ * Synchronizes the active Supabase Auth access token with Supabase Realtime WebSocket.
  * Clears auth immediately when logged out or unverified so stale user tokens never persist.
  */
 export async function syncSupabaseRealtimeAuth(options?: {
@@ -487,59 +532,73 @@ export async function syncSupabaseRealtimeAuth(options?: {
     return { authenticated: false, uid: null, reason: 'supabase_not_configured' };
   }
 
-  const current = auth?.currentUser;
-  if (
-    options?.clear ||
-    !current ||
-    !current.uid ||
-    !current.emailVerified ||
-    (options?.expectedUid && current.uid !== options.expectedUid)
-  ) {
+  const clearRealtimeAuth = async () => {
     if (lastRealtimeAuthToken !== null || lastRealtimeAuthUid !== null) {
       lastRealtimeAuthUid = null;
       lastRealtimeAuthToken = null;
       try {
         await supabase.realtime.setAuth(null);
       } catch (err) {
-        console.warn('[TestHub Realtime Auth] Failed to clear realtime auth:', sanitizeDiagnosticText(String(err || '')));
+        console.warn(
+          '[TestHub Realtime Auth] Failed to clear realtime auth:',
+          sanitizeDiagnosticText(String(err || ''))
+        );
       }
     }
-    return { authenticated: false, uid: null, reason: 'no_verified_firebase_user' };
+  };
+
+  if (options?.clear) {
+    await clearRealtimeAuth();
+    return { authenticated: false, uid: null, reason: 'cleared' };
   }
 
   try {
-    const token = await getValidatedFirebaseIdToken(Boolean(options?.forceRefresh));
-    if (!token) {
-      await supabase.realtime.setAuth(null);
-      lastRealtimeAuthUid = null;
-      lastRealtimeAuthToken = null;
-      return { authenticated: false, uid: null, reason: 'empty_firebase_token' };
+    const sessionRes = options?.forceRefresh
+      ? await supabase.auth.refreshSession()
+      : await supabase.auth.getSession();
+
+    const session = sessionRes?.data?.session ?? null;
+    setActiveSupabaseAuthSession(session);
+
+    const user = session?.user ?? null;
+    if (
+      !session?.access_token ||
+      !user?.id ||
+      user.is_anonymous ||
+      user.app_metadata?.provider === 'anonymous' ||
+      !user.email_confirmed_at ||
+      (options?.expectedUid && user.id !== options.expectedUid)
+    ) {
+      await clearRealtimeAuth();
+      return {
+        authenticated: false,
+        uid: user?.id ?? null,
+        reason: 'no_verified_supabase_user',
+      };
     }
 
-    const claims = parseJwtMetadataSafe(token);
-    if (claims?.sub && claims.sub !== current.uid) {
+    const claims = parseJwtMetadataSafe(session.access_token);
+    if (claims?.sub && claims.sub !== user.id) {
+      await clearRealtimeAuth();
       return { authenticated: false, uid: null, reason: 'uid_mismatch' };
     }
-    if (!claims || claims.role !== 'authenticated') {
-      if (lastRealtimeAuthToken !== null || lastRealtimeAuthUid !== null) {
-        lastRealtimeAuthUid = null;
-        lastRealtimeAuthToken = null;
-        await supabase.realtime.setAuth(null).catch(() => {});
-      }
-      return { authenticated: false, uid: current.uid, reason: 'missing_authenticated_role_claim' };
+    if (claims?.role && claims.role !== 'authenticated') {
+      await clearRealtimeAuth();
+      return { authenticated: false, uid: user.id, reason: 'missing_authenticated_role_claim' };
     }
 
-    if (lastRealtimeAuthUid !== current.uid || lastRealtimeAuthToken !== token) {
-      lastRealtimeAuthUid = current.uid;
-      lastRealtimeAuthToken = token;
-      await supabase.realtime.setAuth(token);
+    if (lastRealtimeAuthUid !== user.id || lastRealtimeAuthToken !== session.access_token) {
+      lastRealtimeAuthUid = user.id;
+      lastRealtimeAuthToken = session.access_token;
+      await supabase.realtime.setAuth(session.access_token);
     }
 
-    return { authenticated: true, uid: current.uid };
+    return { authenticated: true, uid: user.id };
   } catch (err) {
+    await clearRealtimeAuth();
     const safeMsg = sanitizeDiagnosticText(err instanceof Error ? err.message : String(err || ''));
     console.warn('[TestHub Realtime Auth] Token sync failed:', safeMsg);
-    return { authenticated: false, uid: current.uid, reason: safeMsg || 'token_sync_error' };
+    return { authenticated: false, uid: activeAuthUid, reason: safeMsg || 'token_sync_error' };
   }
 }
 
@@ -653,24 +712,23 @@ export function classifyCreateCardError(
 
   if (
     lower.includes('firebase authentication required') ||
-    lower.includes('firebase id token') ||
-    lower.includes('حساب firebase')
+    lower.includes('authentication required') ||
+    lower.includes('supabase auth session')
   ) {
     return build(
       'firebase_auth_required',
-      'تعذر المصادقة عبر Firebase Authentication.',
-      'تأكد من تسجيل الدخول بحساب Firebase مفعّل بالبريد الإلكتروني ثم أعد المحاولة.',
-      'FIREBASE_AUTH_REQUIRED'
+      'يرجى تسجيل الدخول بحساب مفعّل للمتابعة.',
+      'تأكد من تسجيل الدخول بحساب مفعّل بالبريد الإلكتروني ثم أعد المحاولة.',
+      'AUTH_REQUIRED'
     );
   }
 
   if (THIRD_PARTY_AUTH_PATTERN.test(combined)) {
-    const projectHint = firebaseProjectId ? ` (${firebaseProjectId})` : '';
     return build(
       'supabase_third_party_auth_error',
-      'رفض خادم Supabase التحقق من رمز Firebase (Third-Party Auth / خوارزمية RS256 غير مفعّلة).',
-      `فعّل Firebase Third-Party Auth في لوحة تحكم Supabase بمعرف مشروع Firebase${projectHint}.`,
-      code || 'SUPABASE_THIRD_PARTY_AUTH_REQUIRED'
+      'تعذر التحقق من جلسة المصادقة في Supabase.',
+      'سجّل الخروج ثم أعد تسجيل الدخول لتجديد الجلسة.',
+      code || 'SUPABASE_AUTH_SESSION_ERROR'
     );
   }
 
@@ -695,8 +753,8 @@ export function classifyCreateCardError(
   if (isIdentityConflictError(error)) {
     return build(
       'identity_conflict',
-      'تعارض في هوية الحساب: البريد الإلكتروني مسجل مسبقاً بمعرّف Firebase UID مختلف في قاعدة البيانات.',
-      'سجّل الخروج وأعد تسجيل الدخول بالحساب الأصلي المرتبط بهذا البريد أو تواصل مع الإدارة لحل تعارض الهوية قبل نشر أي تطبيق.',
+      'تعارض في هوية الحساب: البريد الإلكتروني مسجل مسبقاً بمعرّف حساب مختلف في قاعدة البيانات.',
+      'سجّل الخروج وأعد تسجيل الدخول بالحساب الأصلي المرتبط بهذا البريد أو استخدم استرداد الهوية بمفتاح الاسترداد قبل نشر أي تطبيق.',
       'IDENTITY_EMAIL_CONFLICT'
     );
   }
@@ -907,14 +965,13 @@ export function formatSupabaseError(error: any, fallbackMessage: string): string
   }
   if (
     lower.includes('firebase authentication required') ||
-    lower.includes('firebase id token') ||
-    lower.includes('حساب firebase')
+    lower.includes('authentication required') ||
+    lower.includes('supabase auth session')
   ) {
-    return `تعذر التحقق من حساب Firebase Authentication. يرجى تسجيل الدخول بحساب مفعّل والمحاولة مجدداً.${rawMessage ? ` (${rawMessage})` : ''}`;
+    return `يرجى تسجيل الدخول بحساب مفعّل والمحاولة مجدداً.${rawMessage ? ` (${rawMessage})` : ''}`;
   }
   if (THIRD_PARTY_AUTH_PATTERN.test(rawMessage)) {
-    const projectHint = firebaseProjectId ? ` (${firebaseProjectId})` : '';
-    return `رفض Supabase التحقق من رمز Firebase (Third-Party Auth / RS256 غير مفعّل). فعّل موفّر Firebase في Supabase Dashboard بمعرف المشروع${projectHint}.${code ? ` [${code}]` : ''}${rawMessage ? ` — ${rawMessage}` : ''}`;
+    return `تعذر التحقق من رمز المصادقة في Supabase.${code ? ` [${code}]` : ''}${rawMessage ? ` — ${rawMessage}` : ''}`;
   }
   if (
     code === 'PGRST301' ||

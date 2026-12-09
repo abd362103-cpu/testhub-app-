@@ -32,23 +32,23 @@ import {
   IdentityAuditSummary,
   IdentityConflictInspection,
 } from '../types';
+import type { Session, User as SupabaseAuthUser } from '@supabase/supabase-js';
 import {
   supabaseData,
   playNotificationChime,
   DEFAULT_ANNOUNCEMENT_MARQUEE_SETTINGS,
   DEFAULT_STAR_SYSTEM_SETTINGS,
 } from '../services/supabaseDataService';
-import { firebaseAuthService } from '../services/firebaseDataService';
+import { supabaseAuthService } from '../services/supabaseAuthService';
 import {
-  auth,
-  isFirebaseConfigured,
-  onAuthStateChanged,
-  onIdTokenChanged,
-  updateProfile,
-  reload,
-  type FirebaseUser,
-} from '../services/firebase';
-import {
+  supabase,
+  isSupabaseConfigured,
+  setActiveSupabaseAuthSession,
+  getCurrentAuthUid,
+  getCurrentAuthEmail,
+  isCurrentAuthEmailVerified,
+  isSupabaseUserEmailVerified,
+  getSupabaseAccessToken,
   formatSupabaseError,
   CreateCardDiagnosticException,
   CREATE_CARD_STAGE_LABELS,
@@ -59,7 +59,6 @@ import {
   getEffectiveSessionUserId,
   hasResolvedSessionIdentityFor,
   clearResolvedSessionIdentity,
-  getValidatedFirebaseIdToken,
   supabaseUrl,
   supabaseAnonKey,
 } from '../services/supabase';
@@ -144,66 +143,104 @@ function getErrorInfo(err: unknown): { code: string; message: string } {
   return { code: '', message: typeof err === 'string' ? err : '' };
 }
 
-function mapFirebaseErrorMessage(err: unknown, fallback: string): string {
+function mapAuthErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof AuthSyncDiagnosticError) {
     return err.message;
   }
   if (isIdentityConflictError(err)) {
     return err instanceof Error && err.message
       ? err.message
-      : 'تعارض في هوية الحساب: البريد الإلكتروني مسجل مسبقاً بمعرّف حساب (Firebase UID) مختلف. تم إيقاف المزامنة لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً.';
+      : 'تعارض في هوية الحساب: البريد الإلكتروني مسجل مسبقاً بمعرّف حساب مختلف في قاعدة البيانات. تم إيقاف المزامنة لحماية بيانات الحساب الأصلي وعدم نقل الملكية تلقائياً.';
   }
   const { code, message: rawMessage } = getErrorInfo(err);
   const safeRawMessage = sanitizeDiagnosticText(rawMessage);
+  const lowerMsg = safeRawMessage.toLowerCase();
+  const lowerCode = code.toLowerCase();
+
   if (
-    safeRawMessage.includes('Pending promise was never set') ||
-    safeRawMessage.includes('INTERNAL ASSERTION FAILED')
-  ) {
-    return 'تم مقاطعة نافذة تسجيل الدخول عبر Google. يرجى التأكد من السماح بالنوافذ المنبثقة والمحاولة مرة واحدة.';
-  }
-  if (
-    safeRawMessage.includes('AUTH_ROLE_NOT_AUTHENTICATED') ||
-    safeRawMessage.includes('MISSING_AUTHENTICATED_ROLE_CLAIM') ||
-    safeRawMessage.includes('PGRST') ||
-    safeRawMessage.includes('42501')
+    lowerMsg.includes('auth_role_not_authenticated') ||
+    lowerMsg.includes('invalid_jwt_role_claim') ||
+    lowerMsg.includes('pgrst') ||
+    lowerMsg.includes('42501')
   ) {
     return safeRawMessage;
   }
-  switch (code) {
-    case 'auth/email-already-in-use':
-      return 'هذا البريد الإلكتروني مسجل بالفعل. يمكنك تسجيل الدخول مباشرة.';
-    case 'auth/invalid-email':
-      return 'صيغة البريد الإلكتروني غير صحيحة.';
-    case 'auth/weak-password':
-      return 'كلمة المرور ضعيفة جداً. يرجى استخدام 6 أحرف على الأقل.';
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
-    case 'auth/too-many-requests':
-      return 'تم تجاوز عدد المحاولات المسموح بها. يرجى الانتظار قليلاً والمحاولة مجدداً.';
-    case 'auth/popup-closed-by-user':
-      return 'تم إغلاق نافذة تسجيل الدخول عبر Google قبل إتمام العملية.';
-    case 'auth/cancelled-popup-request':
-      return 'تم إلغاء طلب تسجيل الدخول السابق بسبب فتح نافذة أخرى. يرجى المحاولة مرة واحدة.';
-    case 'auth/popup-blocked':
-      return 'قام المتصفح بحظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة والمحاولة مجدداً.';
-    case 'auth/network-request-failed':
-      return 'فشل الاتصال بخدمة المصادقة. يرجى التحقق من اتصالك بالإنترنت.';
-    case 'auth/operation-not-allowed':
-      return 'طريقة تسجيل الدخول هذه غير مفعّلة في مشروع Firebase. يرجى تفعيل Email/Password من Firebase Console ← Authentication ← Sign-in method أو الدخول عبر Google.';
-    case 'auth/unauthorized-domain': {
-      const currentHostname =
-        typeof window !== 'undefined' && window.location?.hostname
-          ? window.location.hostname
-          : '';
-      return currentHostname
-        ? `النطاق الحالي (${currentHostname}) غير مضاف في Authorized domains داخل إعدادات Firebase Authentication.`
-        : 'هذا النطاق غير مضاف في Authorized domains داخل إعدادات Firebase Authentication.';
-    }
-    default:
-      return safeRawMessage || fallback;
+
+  if (
+    lowerCode === 'user_already_exists' ||
+    lowerCode === 'email_exists' ||
+    lowerCode === 'auth/email-already-in-use' ||
+    lowerMsg.includes('user already registered') ||
+    lowerMsg.includes('already been registered')
+  ) {
+    return 'هذا البريد الإلكتروني مسجل بالفعل. يمكنك تسجيل الدخول مباشرة.';
   }
+
+  if (
+    lowerCode === 'invalid_credentials' ||
+    lowerCode === 'auth/invalid-credential' ||
+    lowerCode === 'auth/wrong-password' ||
+    lowerCode === 'auth/user-not-found' ||
+    lowerMsg.includes('invalid login credentials')
+  ) {
+    return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
+  }
+
+  if (lowerCode === 'email_not_confirmed' || lowerMsg.includes('email not confirmed')) {
+    return 'لم يتم تأكيد البريد الإلكتروني بعد! يرجى فتح صندوق الوارد والضغط على رابط التفعيل أولاً.';
+  }
+
+  if (
+    lowerCode === 'weak_password' ||
+    lowerCode === 'auth/weak-password' ||
+    lowerMsg.includes('password should be at least')
+  ) {
+    return 'كلمة المرور ضعيفة جداً. يرجى استخدام 6 أحرف على الأقل.';
+  }
+
+  if (
+    lowerCode === 'same_password' ||
+    lowerMsg.includes('new password should be different')
+  ) {
+    return 'يجب أن تكون كلمة المرور الجديدة مختلفة عن كلمة المرور الحالية.';
+  }
+
+  if (
+    lowerCode === 'over_email_send_rate_limit' ||
+    lowerCode === 'over_request_rate_limit' ||
+    lowerCode === 'auth/too-many-requests' ||
+    lowerMsg.includes('rate limit') ||
+    lowerMsg.includes('for security purposes, you can only request this after')
+  ) {
+    return 'تم إرسال عدة طلبات خلال فترة قصيرة. يرجى الانتظار دقيقة واحدة ثم المحاولة مجدداً.';
+  }
+
+  if (
+    lowerCode === 'validation_failed' ||
+    lowerCode === 'auth/invalid-email' ||
+    lowerMsg.includes('unable to validate email address')
+  ) {
+    return 'صيغة البريد الإلكتروني غير صحيحة.';
+  }
+
+  if (
+    lowerCode === 'provider_disabled' ||
+    lowerMsg.includes('provider is not enabled') ||
+    lowerMsg.includes('unsupported provider')
+  ) {
+    return 'مزود تسجيل الدخول هذا غير مفعّل حالياً في إعدادات Supabase Authentication.';
+  }
+
+  if (
+    lowerCode === 'auth/network-request-failed' ||
+    lowerMsg.includes('failed to fetch') ||
+    lowerMsg.includes('networkerror') ||
+    lowerMsg.includes('network request failed')
+  ) {
+    return 'فشل الاتصال بخدمة المصادقة. يرجى التحقق من اتصالك بالإنترنت.';
+  }
+
+  return safeRawMessage || fallback;
 }
 
 interface AppContextType {
@@ -226,8 +263,8 @@ interface AppContextType {
   toggleSound: () => void;
   isAuthModalOpen: boolean;
   setIsAuthModalOpen: (open: boolean) => void;
-  authStep: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'identity_recovery';
-  setAuthStep: (step: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'identity_recovery') => void;
+  authStep: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'reset_password' | 'identity_recovery';
+  setAuthStep: (step: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'reset_password' | 'identity_recovery') => void;
   pendingRegisterEmail: string;
   authFeedback: { type: 'info' | 'success' | 'warning' | 'error'; message: string } | null;
   setAuthFeedback: (
@@ -282,7 +319,9 @@ interface AppContextType {
   ) => Promise<boolean>;
   loginUserWithEmail: (email: string, pass: string) => Promise<boolean>;
   resendVerificationEmail: (email?: string, pass?: string) => Promise<boolean>;
+  checkEmailConfirmed: (email?: string, pass?: string) => Promise<boolean>;
   sendPasswordReset: (email: string) => Promise<boolean>;
+  updatePassword: (newPassword: string) => Promise<boolean>;
   saveUserProfile: (name: string, avatarDataUrl: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
@@ -382,7 +421,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Modals state
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [authStep, setAuthStep] = useState<
-    'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'identity_recovery'
+    'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'reset_password' | 'identity_recovery'
   >('login');
   const [pendingRegisterEmail, setPendingRegisterEmail] = useState<string>('');
   const [authFeedback, setAuthFeedback] = useState<{
@@ -429,7 +468,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const individualRefreshSeqRef = useRef<number>(0);
 
   const [isAuthReady, setIsAuthReady] = useState<boolean>(
-    () => !isFirebaseConfigured || !auth
+    () => !isSupabaseConfigured
   );
 
   const resetIndividualStarState = useCallback(() => {
@@ -487,18 +526,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const openCreateTestModal = () => {
-    const activeFbUid = auth?.currentUser?.uid || null;
+    const activeAuthUid = getCurrentAuthUid();
     if (
       !currentUser ||
       !currentUser.isEmailVerified ||
-      !activeFbUid ||
-      syncedFbUidRef.current !== activeFbUid ||
+      !activeAuthUid ||
+      syncedAuthUidRef.current !== activeAuthUid ||
       syncedUserUidRef.current !== currentUser.id
     ) {
       if (
         currentUser &&
-        (!activeFbUid ||
-          syncedFbUidRef.current !== activeFbUid ||
+        (!activeAuthUid ||
+          syncedAuthUidRef.current !== activeAuthUid ||
           syncedUserUidRef.current !== currentUser.id)
       ) {
         addToast(
@@ -551,10 +590,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsTestingWorkspaceOpen(true);
   };
 
-  const pendingAuthSyncUserRef = useRef<FirebaseUser | null>(null);
+  const pendingAuthSyncUserRef = useRef<SupabaseAuthUser | null>(null);
   const authSyncRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncedUserUidRef = useRef<string | null>(null);
-  const syncedFbUidRef = useRef<string | null>(null);
+  const syncedAuthUidRef = useRef<string | null>(null);
   const refreshIndividualTestingStateRef = useRef<(() => Promise<void>) | null>(null);
 
   const isConnectivitySyncError = (err: unknown): boolean => {
@@ -578,24 +617,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
-  // 1. Initialize Firebase Auth Listener & sync verified account in Supabase public.users
+  // 1. Initialize native Supabase Auth listener & sync verified account in public.users
   useEffect(() => {
-    if (!isFirebaseConfigured || !auth) {
+    if (!isSupabaseConfigured) {
       setCurrentUser(null);
       setIsAuthReady(true);
       return;
     }
-    const fbAuth = auth;
-    let cancelled = false;
 
-    const mapAndSyncFirebaseUser = async (fbUser: FirebaseUser, gen: number) => {
-      const synced = await firebaseAuthService.syncVerifiedUser(fbUser, DEFAULT_AVATAR);
+    let cancelled = false;
+    let initialSessionHandled = false;
+
+    if (typeof window !== 'undefined') {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashStr = window.location.hash.startsWith('#')
+        ? window.location.hash.slice(1)
+        : window.location.hash;
+      const hashParams = new URLSearchParams(hashStr);
+      const oauthError =
+        searchParams.get('error_description') ||
+        hashParams.get('error_description') ||
+        searchParams.get('error') ||
+        hashParams.get('error');
+
+      if (oauthError) {
+        const cleanErr = sanitizeDiagnosticText(oauthError);
+        setAuthFeedback({
+          type: 'error',
+          message: `تعذر إتمام المصادقة عبر Google أو رابط التحقق: ${cleanErr}`,
+        });
+        setAuthStep('login');
+        setIsAuthModalOpen(true);
+        addToast('تعذر إتمام تسجيل الدخول', cleanErr, 'error');
+        window.history.replaceState({}, document.title, window.location.pathname);
+      } else if (searchParams.get('auth_flow') === 'recovery') {
+        setAuthStep('reset_password');
+        setIsAuthModalOpen(true);
+      }
+    }
+
+    const mapAndSyncSupabaseUser = async (authUser: SupabaseAuthUser, gen: number) => {
+      const synced = await supabaseAuthService.syncVerifiedUser(authUser, DEFAULT_AVATAR);
       if (cancelled || gen !== authGenRef.current) return;
 
       if (synced.isBanned) {
-        clearUserPreviewCache(fbUser.uid);
+        clearUserPreviewCache(authUser.id);
         pendingAuthSyncUserRef.current = null;
-        syncedFbUidRef.current = null;
+        syncedAuthUidRef.current = null;
         syncedUserUidRef.current = null;
         clearResolvedSessionIdentity();
         supabaseData.resetClientSessionState();
@@ -603,7 +671,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearSignedUrlCache();
         clearAppImageCaches();
         await syncSupabaseRealtimeAuth({ clear: true });
-        await firebaseAuthService.logout();
+        await supabaseAuthService.logout();
         if (cancelled || gen !== authGenRef.current) return;
         setCurrentUser(null);
         setNotifications([]);
@@ -614,16 +682,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      const resolvedEmail = fbUser.email || fbUser.providerData?.[0]?.email || synced.email || '';
+      const resolvedEmail = (authUser.email || synced.email || '').trim().toLowerCase();
       pendingAuthSyncUserRef.current = null;
       const finalUser: UserAccount = {
         ...synced,
         email: synced.email || resolvedEmail,
       };
       clearUserPreviewCache(finalUser.id);
-      syncedFbUidRef.current = fbUser.uid;
+      syncedAuthUidRef.current = authUser.id;
       syncedUserUidRef.current = finalUser.id;
-      const authSync = await syncSupabaseRealtimeAuth({ expectedUid: fbUser.uid });
+      const authSync = await syncSupabaseRealtimeAuth({ expectedUid: authUser.id });
       if (cancelled || gen !== authGenRef.current) return;
       setCurrentUser((prev) => (isSameUserAccount(prev, finalUser) ? prev : finalUser));
       setAuthFeedback((prev) => (prev?.type === 'warning' ? null : prev));
@@ -646,21 +714,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const runSyncWithRecovery = async (
-      fbUser: FirebaseUser,
+      authUser: SupabaseAuthUser,
       gen: number,
       allowDelayedRetry = true
     ) => {
       if (cancelled || gen !== authGenRef.current) return;
       try {
-        await mapAndSyncFirebaseUser(fbUser, gen);
+        await mapAndSyncSupabaseUser(authUser, gen);
       } catch (err: unknown) {
         if (cancelled || gen !== authGenRef.current) return;
-        const msg = mapFirebaseErrorMessage(err, 'تعذر مزامنة بيانات حسابك في Firebase.');
+        const msg = mapAuthErrorMessage(err, 'تعذر مزامنة بيانات حسابك مع الخادم.');
 
         if (isIdentityConflictError(err)) {
-          clearUserPreviewCache(fbUser.uid);
+          clearUserPreviewCache(authUser.id);
           pendingAuthSyncUserRef.current = null;
-          syncedFbUidRef.current = null;
+          syncedAuthUidRef.current = null;
           syncedUserUidRef.current = null;
           clearResolvedSessionIdentity();
           supabaseData.resetClientSessionState();
@@ -679,10 +747,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         if (isConnectivitySyncError(err)) {
-          pendingAuthSyncUserRef.current = fbUser;
+          pendingAuthSyncUserRef.current = authUser;
           console.warn('Auth listener transient connectivity sync warning:', err);
           setCurrentUser((prev) =>
-            prev && (prev.id === fbUser.uid || syncedFbUidRef.current === fbUser.uid) ? prev : null
+            prev && (prev.id === authUser.id || syncedAuthUidRef.current === authUser.id) ? prev : null
           );
           setAuthFeedback({ type: 'warning', message: msg });
           addToast('تعذر الاتصال مؤقتاً', msg, 'warning');
@@ -698,7 +766,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 !cancelled &&
                 gen === authGenRef.current &&
                 pending &&
-                fbAuth.currentUser?.uid === pending.uid
+                getCurrentAuthUid() === pending.id
               ) {
                 void runSyncWithRecovery(pending, gen, false);
               }
@@ -707,12 +775,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
 
-        clearUserPreviewCache(fbUser.uid);
+        clearUserPreviewCache(authUser.id);
         pendingAuthSyncUserRef.current = null;
-        syncedFbUidRef.current = null;
+        syncedAuthUidRef.current = null;
         syncedUserUidRef.current = null;
         resetIndividualStarState();
         await syncSupabaseRealtimeAuth({ clear: true });
+        if (err instanceof AuthSyncDiagnosticError && err.stage === 'supabase_auth') {
+          await supabaseAuthService.logout().catch(() => {});
+        }
         if (cancelled || gen !== authGenRef.current) return;
         setCurrentUser(null);
         console.warn('Auth listener sync error:', err);
@@ -725,19 +796,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
 
-    const unsubAuth = onAuthStateChanged(fbAuth, async (fbUser) => {
+    const handleSessionEvent = async (event: string, session: Session | null) => {
       if (cancelled) return;
-      const listenerSeq = ++authListenerSeqRef.current;
+      initialSessionHandled = true;
+      setActiveSupabaseAuthSession(session);
 
-      if (!fbUser) {
+      if (event === 'PASSWORD_RECOVERY') {
+        setAuthFeedback({
+          type: 'info',
+          message: 'أدخل كلمة المرور الجديدة لتأمين حسابك وإتمام الاستعادة.',
+        });
+        setAuthStep('reset_password');
+        setIsAuthModalOpen(true);
+        setIsAuthReady(true);
+        if (typeof window !== 'undefined' && window.location.search.includes('code=')) {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+        if (!session?.user || !isSupabaseUserEmailVerified(session.user)) {
+          return;
+        }
+      }
+
+      const authUser = session?.user ?? null;
+
+      if (!authUser) {
+        const listenerSeq = ++authListenerSeqRef.current;
         const hadPriorUserSession = Boolean(
           currentUserRef.current || pendingAuthSyncUserRef.current || authGenRef.current > 0
         );
         clearUserPreviewCache(
-          currentUserRef.current?.id || pendingAuthSyncUserRef.current?.uid || null
+          currentUserRef.current?.id || pendingAuthSyncUserRef.current?.id || null
         );
         pendingAuthSyncUserRef.current = null;
-        syncedFbUidRef.current = null;
+        syncedAuthUidRef.current = null;
         syncedUserUidRef.current = null;
 
         if (!hadPriorUserSession) {
@@ -761,17 +852,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
+      if (!isSupabaseUserEmailVerified(authUser)) {
+        const listenerSeq = ++authListenerSeqRef.current;
+        const gen = ++authGenRef.current;
+        clearUserPreviewCache(authUser.id);
+        pendingAuthSyncUserRef.current = null;
+        syncedAuthUidRef.current = null;
+        syncedUserUidRef.current = null;
+        clearResolvedSessionIdentity();
+        supabaseData.resetClientSessionState();
+        resetIndividualStarState();
+        clearSignedUrlCache();
+        clearAppImageCaches();
+        await syncSupabaseRealtimeAuth({ clear: true });
+        if (!cancelled && gen === authGenRef.current && listenerSeq === authListenerSeqRef.current) {
+          setCurrentUser(null);
+          setNotifications([]);
+          setIsAuthReady(true);
+        }
+        return;
+      }
+
+      if (event === 'TOKEN_REFRESHED' && syncedAuthUidRef.current === authUser.id) {
+        const genAtStart = authGenRef.current;
+        const res = await syncSupabaseRealtimeAuth({ expectedUid: authUser.id });
+        if (
+          !cancelled &&
+          genAtStart === authGenRef.current &&
+          res.authenticated &&
+          syncedAuthUidRef.current === authUser.id
+        ) {
+          const targetProfileId =
+            getEffectiveSessionUserId(authUser.id) || currentUserRef.current?.id || authUser.id;
+          void supabaseData
+            .getUserProfile(targetProfileId)
+            .then((fresh) => {
+              if (!fresh || cancelled || genAtStart !== authGenRef.current) return;
+              clearUserPreviewCache(fresh.id);
+              setCurrentUser((prev) => {
+                if (!prev || prev.id !== fresh.id) return prev;
+                const mergedEmail = fresh.email || prev.email;
+                const nextUser = { ...fresh, email: mergedEmail };
+                return isSameUserAccount(prev, nextUser) ? prev : nextUser;
+              });
+            })
+            .catch((err) => {
+              console.warn('Token refresh profile sync warning:', err);
+            });
+        }
+        return;
+      }
+
+      if (
+        typeof window !== 'undefined' &&
+        (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') &&
+        window.location.search.includes('code=')
+      ) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+
+      const listenerSeq = ++authListenerSeqRef.current;
       const gen = ++authGenRef.current;
-      const prevSyncedFbUid = syncedFbUidRef.current;
+      const prevSyncedAuthUid = syncedAuthUidRef.current;
       const prevUserId = currentUserRef.current?.id || null;
-      const isDifferentFirebaseUser = Boolean(
-        (prevSyncedFbUid && prevSyncedFbUid !== fbUser.uid) ||
-          (prevUserId && !hasResolvedSessionIdentityFor(fbUser.uid) && prevUserId !== fbUser.uid)
+      const isDifferentAuthUser = Boolean(
+        (prevSyncedAuthUid && prevSyncedAuthUid !== authUser.id) ||
+          (prevUserId && !hasResolvedSessionIdentityFor(authUser.id) && prevUserId !== authUser.id)
       );
-      syncedFbUidRef.current = null;
+      syncedAuthUidRef.current = null;
       syncedUserUidRef.current = null;
-      if (isDifferentFirebaseUser) {
-        clearUserPreviewCache(prevUserId || prevSyncedFbUid);
+      if (isDifferentAuthUser) {
+        clearUserPreviewCache(prevUserId || prevSyncedAuthUid);
         clearResolvedSessionIdentity();
         supabaseData.resetClientSessionState();
         resetIndividualStarState();
@@ -783,83 +934,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCurrentUser(null);
       } else if (
         currentUserRef.current &&
-        currentUserRef.current.id !== fbUser.uid &&
-        getEffectiveSessionUserId(fbUser.uid) !== currentUserRef.current.id
+        currentUserRef.current.id !== authUser.id &&
+        getEffectiveSessionUserId(authUser.id) !== currentUserRef.current.id
       ) {
         setCurrentUser(null);
       }
 
-      if (!fbUser.emailVerified) {
-        try {
-          await reload(fbUser);
-        } catch (err) {
-          console.warn('Firebase reload error in auth listener:', err);
-        }
-
-        if (cancelled || gen !== authGenRef.current || listenerSeq !== authListenerSeqRef.current) {
-          return;
-        }
-        if (!fbUser.emailVerified) {
-          clearUserPreviewCache(fbUser.uid);
-          pendingAuthSyncUserRef.current = null;
-          clearResolvedSessionIdentity();
-          supabaseData.resetClientSessionState();
-          resetIndividualStarState();
-          clearSignedUrlCache();
-          clearAppImageCaches();
-          await syncSupabaseRealtimeAuth({ clear: true });
-          if (
-            !cancelled &&
-            gen === authGenRef.current &&
-            listenerSeq === authListenerSeqRef.current
-          ) {
-            setCurrentUser(null);
-            setNotifications([]);
-            setIsAuthReady(true);
-          }
-          return;
-        }
-      }
-
-      void runSyncWithRecovery(fbUser, gen, true);
-    });
-
-    const unsubToken = onIdTokenChanged(fbAuth, async (fbUser) => {
-      if (cancelled) return;
-      const genAtStart = authGenRef.current;
-      if (!fbUser || !fbUser.emailVerified) {
-        syncedFbUidRef.current = null;
-        syncedUserUidRef.current = null;
-        await syncSupabaseRealtimeAuth({ clear: true });
+      if (cancelled || gen !== authGenRef.current || listenerSeq !== authListenerSeqRef.current) {
         return;
       }
-      const res = await syncSupabaseRealtimeAuth({ expectedUid: fbUser.uid });
-      if (!cancelled && genAtStart === authGenRef.current && res.authenticated) {
-        const targetProfileId =
-          getEffectiveSessionUserId(fbUser.uid) || currentUserRef.current?.id || fbUser.uid;
-        void supabaseData
-          .getUserProfile(targetProfileId)
-          .then((fresh) => {
-            if (!fresh || cancelled || genAtStart !== authGenRef.current) return;
-            clearUserPreviewCache(fresh.id);
-            setCurrentUser((prev) => {
-              if (!prev || prev.id !== fresh.id) return prev;
-              const mergedEmail = fresh.email || prev.email;
-              const nextUser = { ...fresh, email: mergedEmail };
-              return isSameUserAccount(prev, nextUser) ? prev : nextUser;
-            });
-          })
-          .catch((err) => {
-            console.warn('Token refresh profile sync warning:', err);
-          });
+
+      void runSyncWithRecovery(authUser, gen, true);
+    };
+
+    const { data: authSub } = supabase.auth.onAuthStateChange((event, session) => {
+      void handleSessionEvent(event, session);
+    });
+
+    void supabase.auth.getSession().then(({ data }) => {
+      if (!cancelled && !initialSessionHandled) {
+        void handleSessionEvent('INITIAL_SESSION', data?.session ?? null);
       }
     });
 
     const handleOnlineResync = () => {
-      const pending = pendingAuthSyncUserRef.current || fbAuth.currentUser;
-      if (!cancelled && pending && pending.emailVerified) {
+      if (cancelled) return;
+      const pending = pendingAuthSyncUserRef.current;
+      if (pending && isSupabaseUserEmailVerified(pending)) {
         void runSyncWithRecovery(pending, authGenRef.current, false);
+        return;
       }
+      void supabase.auth.getSession().then(({ data }) => {
+        const s = data?.session ?? null;
+        setActiveSupabaseAuthSession(s);
+        if (!cancelled && s?.user && isSupabaseUserEmailVerified(s.user) && !syncedAuthUidRef.current) {
+          void runSyncWithRecovery(s.user, authGenRef.current, false);
+        }
+      });
     };
 
     if (typeof window !== 'undefined') {
@@ -868,8 +979,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       cancelled = true;
-      unsubAuth();
-      unsubToken();
+      authSub.subscription.unsubscribe();
       if (authSyncRetryTimerRef.current) {
         clearTimeout(authSyncRetryTimerRef.current);
         authSyncRetryTimerRef.current = null;
@@ -985,10 +1095,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!uid || !currentUserRef.current?.isEmailVerified || currentUserRef.current?.isBanned) {
       return;
     }
+    const activeAuthUid = getCurrentAuthUid();
     if (
-      !auth?.currentUser ||
-      !auth.currentUser.emailVerified ||
-      syncedFbUidRef.current !== auth.currentUser.uid ||
+      !activeAuthUid ||
+      !isCurrentAuthEmailVerified() ||
+      syncedAuthUidRef.current !== activeAuthUid ||
       syncedUserUidRef.current !== uid
     ) {
       return;
@@ -1106,7 +1217,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (freshUser.isBanned) {
           clearUserPreviewCache(currentUserId);
           void (async () => {
-            syncedFbUidRef.current = null;
+            syncedAuthUidRef.current = null;
             syncedUserUidRef.current = null;
             clearResolvedSessionIdentity();
             supabaseData.resetClientSessionState();
@@ -1114,7 +1225,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             clearSignedUrlCache();
             clearAppImageCaches();
             await syncSupabaseRealtimeAuth({ clear: true });
-            await firebaseAuthService.logout();
+            await supabaseAuthService.logout();
             if (cancelled) return;
             setCurrentUser(null);
             setNotifications([]);
@@ -1206,7 +1317,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     if (!isPageVisible) return;
-    const unsubUsers = firebaseAuthService.subscribeToUsers(
+    const unsubUsers = supabaseAuthService.subscribeToUsers(
       (usersList) => setUsers(usersList),
       reportSubscriptionError
     );
@@ -1233,7 +1344,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (canFetchUsersList) {
-      firebaseAuthService
+      supabaseAuthService
         .fetchAllUsers()
         .then((usersList) => {
           if (active) setUsers(usersList);
@@ -1242,7 +1353,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (active) {
             addToast(
               'تعذر تحميل الحسابات',
-              mapFirebaseErrorMessage(err, 'فشل جلب قائمة المستخدمين.'),
+              mapAuthErrorMessage(err, 'فشل جلب قائمة المستخدمين.'),
               'error'
             );
           }
@@ -1281,7 +1392,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): Promise<boolean> => {
     try {
       setAuthFeedback(null);
-      const res = await firebaseAuthService.registerWithEmail({
+      const res = await supabaseAuthService.registerWithEmail({
         email,
         password: pass,
         name,
@@ -1289,10 +1400,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         avatarFile,
       });
 
+      if (res.status === 'verified') {
+        const activeUid = getCurrentAuthUid() || res.user.id;
+        syncedAuthUidRef.current = activeUid;
+        syncedUserUidRef.current = res.user.id;
+        await syncSupabaseRealtimeAuth({ expectedUid: activeUid });
+        setCurrentUser(res.user);
+        setIsAuthModalOpen(false);
+        void refreshIndividualTestingState();
+        addToast('تم إنشاء الحساب بنجاح', `أهلاً بك يا ${res.user.name}!`, 'success');
+        return true;
+      }
+
       const verifyMessage =
         'تم إنشاء الحساب بنجاح! لقد أرسلنا رسالة تحقق إلى بريدك الإلكتروني، يرجى فتح صندوق الوارد (أو مجلد الرسائل غير المرغوب فيها Spam) والضغط على رابط التفعيل لتنشيط حسابك والدخول';
 
-      const registeredEmail = res.status === 'verification_required' ? res.email : email;
+      const registeredEmail = res.email || email;
 
       pendingCredentialsRef.current = { email, password: pass };
       setPendingRegisterEmail(registeredEmail);
@@ -1303,13 +1426,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addToast('تحقق من بريدك الإلكتروني', verifyMessage, 'success');
       return true;
     } catch (err: unknown) {
-      const { code } = getErrorInfo(err);
-      const msg = mapFirebaseErrorMessage(err, 'تعذر إنشاء الحساب');
+      const msg = mapAuthErrorMessage(err, 'تعذر إنشاء الحساب');
+      const { code, message: rawMsg } = getErrorInfo(err);
+      const isAlreadyExists =
+        code === 'user_already_exists' ||
+        code === 'email_exists' ||
+        rawMsg.toLowerCase().includes('already registered');
       setAuthFeedback({
-        type: code === 'auth/email-already-in-use' ? 'warning' : 'error',
+        type: isAlreadyExists ? 'warning' : 'error',
         message: msg,
       });
-      if (code === 'auth/email-already-in-use') {
+      if (isAlreadyExists) {
         addToast('البريد مسجل مسبقاً', msg, 'warning');
       } else {
         addToast('خطأ في التسجيل', msg, 'error');
@@ -1332,7 +1459,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       setAuthFeedback(null);
-      const res = await firebaseAuthService.loginWithEmail({
+      const res = await supabaseAuthService.loginWithEmail({
         email,
         password: effectivePassword,
         defaultAvatar: DEFAULT_AVATAR,
@@ -1352,7 +1479,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (res.user.isBanned) {
         clearUserPreviewCache(res.user.id);
-        await firebaseAuthService.logout();
+        await supabaseAuthService.logout();
         setCurrentUser(null);
         const bannedMsg = 'تم حظر هذا الحساب من قِبل الإدارة. لا يمكنك تسجيل الدخول.';
         setAuthFeedback({ type: 'error', message: bannedMsg });
@@ -1360,11 +1487,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       }
 
-      const resolvedEmail =
-        res.user.email ||
-        auth?.currentUser?.email ||
-        auth?.currentUser?.providerData?.[0]?.email ||
-        email;
+      const resolvedEmail = res.user.email || getCurrentAuthEmail() || email;
       const finalUser: UserAccount = {
         ...res.user,
         email: resolvedEmail,
@@ -1374,10 +1497,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setPendingRegisterEmail('');
       setAuthFeedback(null);
       clearUserPreviewCache(finalUser.id);
-      const activeFbUid = auth?.currentUser?.uid || finalUser.id;
-      syncedFbUidRef.current = auth?.currentUser?.uid || null;
+      const activeAuthUid = getCurrentAuthUid() || finalUser.id;
+      syncedAuthUidRef.current = getCurrentAuthUid();
       syncedUserUidRef.current = finalUser.id;
-      await syncSupabaseRealtimeAuth({ expectedUid: activeFbUid });
+      await syncSupabaseRealtimeAuth({ expectedUid: activeAuthUid });
       setCurrentUser(finalUser);
       setIsAuthModalOpen(false);
       void refreshIndividualTestingState();
@@ -1394,9 +1517,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return true;
     } catch (err: unknown) {
-      const msg = mapFirebaseErrorMessage(err, 'البريد أو كلمة المرور غير صحيحة.');
+      const msg = mapAuthErrorMessage(err, 'البريد أو كلمة المرور غير صحيحة.');
       if (isIdentityConflictError(err)) {
-        syncedFbUidRef.current = null;
+        syncedAuthUidRef.current = null;
         syncedUserUidRef.current = null;
         clearResolvedSessionIdentity();
         supabaseData.resetClientSessionState();
@@ -1419,7 +1542,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const resendVerificationEmail = async (
     emailArg?: string,
-    passArg?: string
+    _passArg?: string
   ): Promise<boolean> => {
     const targetEmail = (
       emailArg ||
@@ -1427,21 +1550,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pendingRegisterEmail ||
       ''
     ).trim();
-    const targetPassword = passArg || pendingCredentialsRef.current?.password || '';
 
     try {
-      const res = await firebaseAuthService.resendVerificationEmail({
+      const res = await supabaseAuthService.resendVerificationEmail({
         email: targetEmail || undefined,
-        password: targetPassword || undefined,
         defaultAvatar: DEFAULT_AVATAR,
       });
 
       if (res.status === 'already_verified' && res.user) {
-        const resolvedEmail =
-          res.user.email ||
-          auth?.currentUser?.email ||
-          auth?.currentUser?.providerData?.[0]?.email ||
-          targetEmail;
+        const resolvedEmail = res.user.email || getCurrentAuthEmail() || targetEmail;
         const finalUser: UserAccount = {
           ...res.user,
           email: resolvedEmail,
@@ -1450,10 +1567,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPendingRegisterEmail('');
         setAuthFeedback(null);
         clearUserPreviewCache(finalUser.id);
-        const activeFbUid = auth?.currentUser?.uid || finalUser.id;
-        syncedFbUidRef.current = auth?.currentUser?.uid || null;
+        const activeAuthUid = getCurrentAuthUid() || finalUser.id;
+        syncedAuthUidRef.current = getCurrentAuthUid();
         syncedUserUidRef.current = finalUser.id;
-        await syncSupabaseRealtimeAuth({ expectedUid: activeFbUid });
+        await syncSupabaseRealtimeAuth({ expectedUid: activeAuthUid });
         setCurrentUser(finalUser);
         setIsAuthModalOpen(false);
         void refreshIndividualTestingState();
@@ -1478,14 +1595,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return true;
       }
 
-      const needCredsMsg = 'يرجى إدخال البريد الإلكتروني وكلمة المرور لإعادة إرسال رسالة التحقق.';
-      setAuthFeedback({ type: 'warning', message: needCredsMsg });
-      addToast('تنبيه', needCredsMsg, 'warning');
+      const needEmailMsg = 'يرجى إدخال البريد الإلكتروني لإعادة إرسال رسالة التحقق.';
+      setAuthFeedback({ type: 'warning', message: needEmailMsg });
+      addToast('تنبيه', needEmailMsg, 'warning');
       return false;
     } catch (err: unknown) {
-      const msg = mapFirebaseErrorMessage(err, 'تعذر إعادة إرسال رسالة التحقق حالياً.');
+      const msg = mapAuthErrorMessage(err, 'تعذر إعادة إرسال رسالة التحقق حالياً.');
       if (isIdentityConflictError(err)) {
-        syncedFbUidRef.current = null;
+        syncedAuthUidRef.current = null;
         syncedUserUidRef.current = null;
         clearResolvedSessionIdentity();
         supabaseData.resetClientSessionState();
@@ -1506,9 +1623,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const checkEmailConfirmed = async (emailArg?: string, passArg?: string): Promise<boolean> => {
+    try {
+      setAuthFeedback(null);
+      const res = await supabaseAuthService.checkConfirmedSessionAndSync({
+        defaultAvatar: DEFAULT_AVATAR,
+      });
+
+      if (res?.status === 'verified') {
+        const activeAuthUid = getCurrentAuthUid() || res.user.id;
+        syncedAuthUidRef.current = getCurrentAuthUid();
+        syncedUserUidRef.current = res.user.id;
+        await syncSupabaseRealtimeAuth({ expectedUid: activeAuthUid });
+        pendingCredentialsRef.current = null;
+        setPendingRegisterEmail('');
+        setCurrentUser(res.user);
+        setIsAuthModalOpen(false);
+        void refreshIndividualTestingState();
+        addToast('تم تفعيل الحساب بنجاح', `أهلاً بك يا ${res.user.name}!`, 'success');
+        return true;
+      }
+
+      const targetEmail = (
+        emailArg ||
+        pendingCredentialsRef.current?.email ||
+        pendingRegisterEmail ||
+        ''
+      ).trim();
+      const targetPassword = passArg || pendingCredentialsRef.current?.password || '';
+      if (targetEmail && targetPassword) {
+        return await loginUserWithEmail(targetEmail, targetPassword);
+      }
+
+      const msg =
+        'إذا ضغطت على رابط التفعيل من البريد الإلكتروني، يمكنك تسجيل الدخول الآن بالبريد وكلمة المرور.';
+      setAuthFeedback({ type: 'info', message: msg });
+      addToast('تحقق من البريد', msg, 'info');
+      return false;
+    } catch (err: unknown) {
+      const msg = mapAuthErrorMessage(err, 'تعذر التحقق من حالة تفعيل البريد الإلكتروني.');
+      if (isIdentityConflictError(err)) {
+        syncedAuthUidRef.current = null;
+        syncedUserUidRef.current = null;
+        clearResolvedSessionIdentity();
+        supabaseData.resetClientSessionState();
+        resetIndividualStarState();
+        clearSignedUrlCache();
+        clearAppImageCaches();
+        await syncSupabaseRealtimeAuth({ clear: true });
+        setCurrentUser(null);
+        setAuthFeedback({ type: 'error', message: msg });
+        setAuthStep('identity_recovery');
+        setIsAuthModalOpen(true);
+        addToast('تعارض في هوية الحساب', msg, 'error');
+        return false;
+      }
+      setAuthFeedback({ type: 'error', message: msg });
+      addToast('خطأ في التحقق', msg, 'error');
+      return false;
+    }
+  };
+
   const sendPasswordReset = async (email: string): Promise<boolean> => {
     try {
-      await firebaseAuthService.sendPasswordReset(email);
+      await supabaseAuthService.sendPasswordReset(email);
       addToast(
         'استعادة كلمة المرور',
         'تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.',
@@ -1516,9 +1694,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       return true;
     } catch (err: unknown) {
-      const msg = mapFirebaseErrorMessage(err, 'تعذر إرسال رابط الاستعادة');
+      const msg = mapAuthErrorMessage(err, 'تعذر إرسال رابط الاستعادة');
       setAuthFeedback({ type: 'error', message: msg });
       addToast('خطأ', msg, 'error');
+      return false;
+    }
+  };
+
+  const updatePassword = async (newPassword: string): Promise<boolean> => {
+    try {
+      setAuthFeedback(null);
+      await supabaseAuthService.updatePassword(newPassword);
+      const { data } = await supabase.auth.getSession();
+      if (data?.session?.user && isSupabaseUserEmailVerified(data.session.user)) {
+        setActiveSupabaseAuthSession(data.session);
+        const synced = await supabaseAuthService.syncVerifiedUser(
+          data.session.user,
+          DEFAULT_AVATAR
+        );
+        syncedAuthUidRef.current = data.session.user.id;
+        syncedUserUidRef.current = synced.id;
+        await syncSupabaseRealtimeAuth({ expectedUid: data.session.user.id });
+        setCurrentUser(synced);
+        void refreshIndividualTestingState();
+      }
+      setIsAuthModalOpen(false);
+      setAuthStep('login');
+      addToast('تم تحديث كلمة المرور', 'تم تعيين كلمة المرور الجديدة بنجاح!', 'success');
+      return true;
+    } catch (err: unknown) {
+      const msg = mapAuthErrorMessage(err, 'تعذر تحديث كلمة المرور الجديدة.');
+      setAuthFeedback({ type: 'error', message: msg });
+      addToast('خطأ في تحديث كلمة المرور', msg, 'error');
       return false;
     }
   };
@@ -1532,14 +1739,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : currentUser.avatarUrl || DEFAULT_AVATAR;
       const safeHttpPhoto = getSafeHttpAvatar(safeAvatar);
 
-      if (auth?.currentUser) {
-        await updateProfile(auth.currentUser, {
-          displayName: name,
-          ...(safeHttpPhoto ? { photoURL: safeHttpPhoto } : {}),
-        });
+      if (getCurrentAuthUid()) {
+        await supabase.auth
+          .updateUser({
+            data: {
+              full_name: name,
+              name,
+              ...(safeHttpPhoto ? { avatar_url: safeHttpPhoto } : {}),
+            },
+          })
+          .catch((err) => {
+            console.warn('Auth metadata update warning:', err);
+          });
       }
 
-      const updatedUser = await firebaseAuthService.updateUserProfile(
+      const updatedUser = await supabaseAuthService.updateUserProfile(
         currentUser.id,
         name,
         safeAvatar,
@@ -1564,7 +1778,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err: unknown) {
       addToast(
         'خطأ',
-        mapFirebaseErrorMessage(err, formatSupabaseError(err, 'تعذر حفظ البيانات')),
+        mapAuthErrorMessage(err, formatSupabaseError(err, 'تعذر حفظ البيانات')),
         'error'
       );
       throw err;
@@ -1574,95 +1788,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const loginWithGoogle = async () => {
     try {
       setAuthFeedback(null);
-      const res = await firebaseAuthService.loginWithGoogle({ defaultAvatar: DEFAULT_AVATAR });
-
-      if (res.status === 'verification_required') {
-        const msg =
-          'بريد حساب Google هذا غير مفعّل بعد. تم إرسال رسالة تحقق إلى بريدك الإلكتروني، يرجى تفعيله ثم المحاولة مجدداً.';
-        setPendingRegisterEmail(res.email);
-        setAuthFeedback({ type: 'warning', message: msg });
-        setAuthStep('verify');
-        setIsAuthModalOpen(true);
-        addToast('البريد الإلكتروني غير مفعّل', msg, 'warning');
-        return;
-      }
-
-      if (res.user.isBanned) {
-        clearUserPreviewCache(res.user.id);
-        await firebaseAuthService.logout();
-        setCurrentUser(null);
-        const bannedMsg = 'تم حظر هذا الحساب من قِبل الإدارة. لا يمكنك تسجيل الدخول.';
-        setAuthFeedback({ type: 'error', message: bannedMsg });
-        addToast('حساب محظور', bannedMsg, 'error');
-        return;
-      }
-
-      const resolvedEmail =
-        res.user.email ||
-        auth?.currentUser?.email ||
-        auth?.currentUser?.providerData?.[0]?.email ||
-        '';
-      const finalUser: UserAccount = {
-        ...res.user,
-        email: resolvedEmail,
-      };
-
-      pendingCredentialsRef.current = null;
-      setPendingRegisterEmail('');
-      setAuthFeedback(null);
-      clearUserPreviewCache(finalUser.id);
-      const activeFbUid = auth?.currentUser?.uid || finalUser.id;
-      syncedFbUidRef.current = auth?.currentUser?.uid || null;
-      syncedUserUidRef.current = finalUser.id;
-      await syncSupabaseRealtimeAuth({ expectedUid: activeFbUid });
-      setCurrentUser(finalUser);
-      setIsAuthModalOpen(false);
-      void refreshIndividualTestingState();
-      try {
-        await supabaseData.addNotification({
-          recipientId: finalUser.id,
-          title: 'تسجيل دخول Google',
-          message: `تم تسجيل الدخول بنجاح عبر حساب Google (${finalUser.name})!`,
-          type: 'success',
-          playSound: soundEnabled,
-        });
-      } catch (notifErr) {
-        console.warn('Google login notification warning:', notifErr);
-      }
+      await supabaseAuthService.loginWithGoogle();
     } catch (err: unknown) {
-      const msg = mapFirebaseErrorMessage(err, 'فشل تسجيل الدخول عبر Google');
-      if (isIdentityConflictError(err)) {
-        syncedFbUidRef.current = null;
-        syncedUserUidRef.current = null;
-        clearResolvedSessionIdentity();
-        supabaseData.resetClientSessionState();
-        resetIndividualStarState();
-        clearSignedUrlCache();
-        clearAppImageCaches();
-        await syncSupabaseRealtimeAuth({ clear: true });
-        setCurrentUser(null);
-        setAuthFeedback({ type: 'error', message: msg });
-        setAuthStep('identity_recovery');
-        setIsAuthModalOpen(true);
-        addToast('تعارض في هوية الحساب', msg, 'error');
-        return;
-      }
+      const msg = mapAuthErrorMessage(err, 'فشل بدء تسجيل الدخول عبر Google');
       setAuthFeedback({ type: 'error', message: msg });
       addToast('خطأ في Google Login', msg, 'error');
     }
   };
 
   const logout = async () => {
-    const uidToClear = currentUser?.id || auth?.currentUser?.uid || null;
+    const uidToClear = currentUser?.id || getCurrentAuthUid() || null;
     clearUserPreviewCache(uidToClear);
     clearUserPreviewCache();
     authGenRef.current += 1;
     authListenerSeqRef.current += 1;
-    syncedFbUidRef.current = null;
+    syncedAuthUidRef.current = null;
     syncedUserUidRef.current = null;
     try {
       await syncSupabaseRealtimeAuth({ clear: true });
-      await firebaseAuthService.logout();
+      await supabaseAuthService.logout();
     } catch (err) {
       console.warn('Logout warning:', err);
     } finally {
@@ -1710,10 +1854,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         durationMs: Date.now() - startMs,
       });
     }
-    const activeFbUid = auth?.currentUser?.uid || null;
+    const activeAuthUid = getCurrentAuthUid();
     if (
-      !activeFbUid ||
-      syncedFbUidRef.current !== activeFbUid ||
+      !activeAuthUid ||
+      syncedAuthUidRef.current !== activeAuthUid ||
       syncedUserUidRef.current !== currentUser.id
     ) {
       setIsAuthModalOpen(true);
@@ -1723,7 +1867,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         stageLabel: CREATE_CARD_STAGE_LABELS.validation,
         userMessage:
           'تعذر التحقق من تطابق هوية الحساب مع قاعدة البيانات. يرجى تسجيل الدخول بالحساب الصحيح وإتمام المزامنة قبل نشر التطبيق.',
-        technicalReason: `Identity sync mismatch (currentUser=${currentUser.id}, fbUid=${activeFbUid}, syncedFbUid=${syncedFbUidRef.current}, syncedUid=${syncedUserUidRef.current})`,
+        technicalReason: `Identity sync mismatch (currentUser=${currentUser.id}, authUid=${activeAuthUid}, syncedAuthUid=${syncedAuthUidRef.current}, syncedUid=${syncedUserUidRef.current})`,
         recommendedAction: 'أعد تسجيل الدخول بالحساب الأصلي المرتبط ببريدك ثم أعد المحاولة.',
         errorCode: 'IDENTITY_SYNC_REQUIRED',
         timestamp: new Date().toISOString(),
@@ -1808,10 +1952,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         message: msg,
       };
     }
-    const activeFbUid = auth?.currentUser?.uid || null;
+    const activeAuthUid = getCurrentAuthUid();
     if (
-      !activeFbUid ||
-      syncedFbUidRef.current !== activeFbUid ||
+      !activeAuthUid ||
+      syncedAuthUidRef.current !== activeAuthUid ||
       syncedUserUidRef.current !== currentUser.id
     ) {
       const msg =
@@ -1956,10 +2100,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsAuthModalOpen(true);
       throw new Error('يرجى تسجيل الدخول بحساب مفعّل أولاً.');
     }
-    const activeFbUid = auth?.currentUser?.uid || null;
+    const activeAuthUid = getCurrentAuthUid();
     if (
-      !activeFbUid ||
-      syncedFbUidRef.current !== activeFbUid ||
+      !activeAuthUid ||
+      syncedAuthUidRef.current !== activeAuthUid ||
       syncedUserUidRef.current !== currentUser.id
     ) {
       throw new Error('لم تكتمل مزامنة هوية الحساب مع قاعدة البيانات بعد. يرجى إعادة المحاولة.');
@@ -2230,7 +2374,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (updates.isAdmin !== undefined && !isAdmin) return;
     if (!isAdmin && !hasStaffPermission('moderate_users')) return;
     try {
-      await firebaseAuthService.updateUserModeration(userId, updates);
+      await supabaseAuthService.updateUserModeration(userId, updates);
       setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, ...updates } : u)));
       if (userId === currentUser?.id) {
         setCurrentUser((prev) => (prev ? { ...prev, ...updates } : null));
@@ -2266,7 +2410,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       addToast(
         'فشل تحديث الحساب',
-        mapFirebaseErrorMessage(err, 'تعذر حفظ التعديلات الإدارية.'),
+        mapAuthErrorMessage(err, 'تعذر حفظ التعديلات الإدارية.'),
         'error'
       );
     }
@@ -2350,7 +2494,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     try {
-      await firebaseAuthService.deleteUser(userId);
+      await supabaseAuthService.deleteUser(userId);
       setUsers((prev) => prev.filter((u) => u.id !== userId));
       setCards((prev) => prev.filter((c) => c.ownerId !== userId));
       void refreshIndividualTestingState();
@@ -2464,8 +2608,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return false;
     }
 
-    if (!auth?.currentUser) {
-      const errMsg = 'يجب تسجيل الدخول عبر حساب Firebase موثق أولاً.';
+    if (!getCurrentAuthUid()) {
+      const errMsg = 'يجب تسجيل الدخول بحساب موثق أولاً.';
       setAuthFeedback({ type: 'error', message: errMsg });
       addToast('خطأ في المصادقة', errMsg, 'error');
       return false;
@@ -2473,9 +2617,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     try {
       setAuthFeedback(null);
-      const idToken = await getValidatedFirebaseIdToken(true);
-      if (!idToken) {
-        throw new Error('تعذر جلب رمز مصادقة Firebase الحالي.');
+      const accessToken = await getSupabaseAccessToken(true);
+      if (!accessToken) {
+        throw new Error('تعذر جلب رمز جلسة المصادقة الحالي.');
+      }
+
+      const { data: sessionRes } = await supabase.auth.getSession();
+      const authUser = sessionRes?.session?.user ?? null;
+      if (!authUser || !isSupabaseUserEmailVerified(authUser)) {
+        throw new Error('يجب أن تكون الجلسة الحالية موثقة ومفعّلة بالبريد الإلكتروني.');
       }
 
       const functionUrl = `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/link-identity`;
@@ -2483,7 +2633,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${idToken}`,
+          'Authorization': `Bearer ${accessToken}`,
           ...(supabaseAnonKey ? { 'apikey': supabaseAnonKey } : {}),
         },
         body: JSON.stringify({ recovery_key: cleanKey }),
@@ -2504,18 +2654,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       // Success: mapping created. Now re-run sync on current user
-      const fbUser = auth.currentUser;
-      const synced = await firebaseAuthService.syncVerifiedUser(fbUser, DEFAULT_AVATAR);
-      const resolvedEmail = fbUser.email || fbUser.providerData?.[0]?.email || synced.email || '';
+      const synced = await supabaseAuthService.syncVerifiedUser(authUser, DEFAULT_AVATAR);
+      const resolvedEmail = (authUser.email || synced.email || '').trim().toLowerCase();
       const finalUser: UserAccount = {
         ...synced,
         email: synced.email || resolvedEmail,
       };
 
       clearUserPreviewCache(finalUser.id);
-      syncedFbUidRef.current = fbUser.uid;
+      syncedAuthUidRef.current = authUser.id;
       syncedUserUidRef.current = finalUser.id;
-      await syncSupabaseRealtimeAuth({ expectedUid: fbUser.uid });
+      await syncSupabaseRealtimeAuth({ expectedUid: authUser.id });
       setCurrentUser(finalUser);
       setAuthFeedback({ type: 'success', message: 'تم استعادة وربط هويتك بنجاح ودخول الحساب الأصلي!' });
       setIsAuthModalOpen(false);
@@ -2596,7 +2745,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         registerUserWithEmail,
         loginUserWithEmail,
         resendVerificationEmail,
+        checkEmailConfirmed,
         sendPasswordReset,
+        updatePassword,
         saveUserProfile,
         loginWithGoogle,
         logout,

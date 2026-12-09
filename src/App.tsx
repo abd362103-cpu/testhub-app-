@@ -4,7 +4,6 @@ import { Header } from './components/layout/Header';
 import { TestCardGrid } from './components/cards/TestCardGrid';
 import { ToastContainer } from './components/common/ToastContainer';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { isFirebaseConfigured } from './services/firebase';
 import { isSupabaseConfigured } from './services/supabase';
 import { AlertTriangle } from 'lucide-react';
 
@@ -45,7 +44,7 @@ const MainLayout: React.FC = () => {
     isViolationsModalOpen,
   } = useApp();
 
-  const missingEnvNotice = !isFirebaseConfigured || !isSupabaseConfigured;
+  const missingEnvNotice = !isSupabaseConfigured;
 
   return (
     <div
@@ -63,11 +62,7 @@ const MainLayout: React.FC = () => {
                 متغيرات البيئة السحابية غير مضبوطة بعد
               </p>
               <p className="leading-relaxed text-amber-100/90">
-                {!isFirebaseConfigured && !isSupabaseConfigured
-                  ? 'يرجى ضبط متغيرات Firebase الجديدة (VITE_FIREBASE_*) ومتغيرات Supabase الجديدة (VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY) في ملف .env.local أو إعدادات البيئة.'
-                  : !isFirebaseConfigured
-                    ? 'يرجى ضبط متغيرات Firebase الجديدة (VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_APP_ID, VITE_FIREBASE_MESSAGING_SENDER_ID) في ملف .env.local أو إعدادات البيئة.'
-                    : 'يرجى ضبط متغيرات Supabase الجديدة (VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY) في ملف .env.local أو إعدادات البيئة.'}
+                يرجى ضبط متغيرات Supabase (VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY) في ملف .env.local أو إعدادات البيئة.
               </p>
             </div>
           </div>

@@ -9,16 +9,12 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "vitest run",
-    "firebase:functions:build": "npm --prefix functions run build",
-    "firebase:claims:backfill:dry": "tsx scripts/backfill-firebase-role-claim.ts --dry-run",
-    "firebase:claims:backfill": "tsx scripts/backfill-firebase-role-claim.ts"
+    "test": "vitest run"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
-    "firebase": "^13.3.0",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

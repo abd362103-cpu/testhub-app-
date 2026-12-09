@@ -410,7 +410,7 @@ describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Con
 
   it('14. Guarantees strict session, identity, Realtime, and signed/AppImage cache isolation on user switch and logout', async () => {
     const ctx = readProjectFile('src/context/AppContext.tsx');
-    expect(ctx).toContain('const isDifferentFirebaseUser = Boolean(');
+    expect(ctx).toContain('const isDifferentAuthUser = Boolean(');
     expect(ctx).toContain('clearResolvedSessionIdentity();');
     expect(ctx).toContain('clearSignedUrlCache();');
     expect(ctx).toContain('clearAppImageCaches();');

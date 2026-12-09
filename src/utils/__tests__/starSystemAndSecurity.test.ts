@@ -321,10 +321,10 @@ describe('Individual Star System & Security Suite', () => {
       isConfigured: true,
       getCurrentUid: () => null,
       createSignedUrl: async () => {
-        throw new Error('Must not invoke createSignedUrl when Firebase session is missing');
+        throw new Error('Must not invoke createSignedUrl when Supabase Auth session is missing');
       },
     });
-    expect(anonSkipped.errorCode).toBe('FIREBASE_AUTH_MISSING');
+    expect(anonSkipped.errorCode).toBe('SUPABASE_AUTH_MISSING');
     expect(anonSkipped.failureCategory).toBe('token');
 
     expect(classifyStorageSignError({ message: 'JWT expired' }).category).toBe('token');

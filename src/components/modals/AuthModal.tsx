@@ -16,7 +16,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { compressAndUploadImage, validateImageFile } from '../../services/imageService';
-import { firebaseAuthService } from '../../services/firebaseDataService';
+import { supabaseAuthService } from '../../services/supabaseAuthService';
 import { AppImage } from '../common/AppImage';
 
 export const AuthModal: React.FC = () => {
@@ -31,7 +31,9 @@ export const AuthModal: React.FC = () => {
     registerUserWithEmail, 
     loginUserWithEmail, 
     resendVerificationEmail,
+    checkEmailConfirmed,
     sendPasswordReset,
+    updatePassword,
     saveUserProfile, 
     loginWithGoogle,
     recoverIdentityUsingKey,
@@ -41,6 +43,8 @@ export const AuthModal: React.FC = () => {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [recoveryKey, setRecoveryKey] = useState('');
   const [name, setName] = useState(currentUser?.name || '');
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
@@ -49,7 +53,6 @@ export const AuthModal: React.FC = () => {
   const [resendLoading, setResendLoading] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [uploadProgress, setUploadProgress] = useState(0);
-  const [needsVerifyPassword, setNeedsVerifyPassword] = useState(false);
   const previewObjectUrlRef = useRef<string | null>(null);
 
   const revokePreviewUrl = () => {
@@ -76,14 +79,6 @@ export const AuthModal: React.FC = () => {
   }, [isAuthModalOpen, authStep, currentUser?.id, currentUser?.name, currentUser?.avatarUrl]);
 
   useEffect(() => {
-    if (isAuthModalOpen && authStep === 'verify' && !password) {
-      setNeedsVerifyPassword(true);
-    } else if (authStep !== 'verify') {
-      setNeedsVerifyPassword(false);
-    }
-  }, [isAuthModalOpen, authStep]);
-
-  useEffect(() => {
     if (resendCooldown <= 0) return;
     const timer = setInterval(() => {
       setResendCooldown(prev => (prev > 0 ? prev - 1 : 0));
@@ -93,9 +88,9 @@ export const AuthModal: React.FC = () => {
 
   if (!isAuthModalOpen) return null;
 
-  const switchAuthStep = (step: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'identity_recovery') => {
+  const switchAuthStep = (step: 'login' | 'register' | 'verify' | 'profile' | 'forgot_password' | 'reset_password' | 'identity_recovery') => {
     if (authStep === 'identity_recovery' && step !== 'identity_recovery' && !currentUser) {
-      void firebaseAuthService.logout().catch(() => {});
+      void supabaseAuthService.logout().catch(() => {});
     }
     setAuthFeedback(null);
     setAuthStep(step);
@@ -103,7 +98,7 @@ export const AuthModal: React.FC = () => {
 
   const handleCloseModal = () => {
     if (authStep === 'identity_recovery' && !currentUser) {
-      void firebaseAuthService.logout().catch(() => {});
+      void supabaseAuthService.logout().catch(() => {});
     }
     setIsAuthModalOpen(false);
   };
@@ -195,17 +190,16 @@ export const AuthModal: React.FC = () => {
   const handleResendVerification = async () => {
     if (resendCooldown > 0 || resendLoading) return;
     const targetEmail = (pendingRegisterEmail || email).trim();
-    if (!targetEmail || !password) {
-      setNeedsVerifyPassword(true);
+    if (!targetEmail) {
       setAuthFeedback({
         type: 'warning',
-        message: 'يرجى إدخال كلمة المرور أدناه لتأكيد هويتك وإعادة إرسال رسالة التفعيل.',
+        message: 'يرجى إدخال البريد الإلكتروني لإعادة إرسال رسالة التفعيل.',
       });
       return;
     }
     setResendLoading(true);
     try {
-      const ok = await resendVerificationEmail(targetEmail, password);
+      const ok = await resendVerificationEmail(targetEmail);
       if (ok) {
         setResendCooldown(30);
       }
@@ -216,17 +210,37 @@ export const AuthModal: React.FC = () => {
 
   const handleVerifyAndLogin = async () => {
     const targetEmail = (pendingRegisterEmail || email).trim();
-    if (!targetEmail || !password) {
-      setNeedsVerifyPassword(true);
+    setLoading(true);
+    try {
+      await checkEmailConfirmed(targetEmail, password || undefined);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUpdatePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPassword || newPassword.length < 6) {
       setAuthFeedback({
         type: 'warning',
-        message: 'يرجى إدخال كلمة المرور أدناه للتحقق من تفعيل بريدك الإلكتروني وتسجيل الدخول.',
+        message: 'يجب أن تتكون كلمة المرور الجديدة من 6 أحرف على الأقل.',
+      });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setAuthFeedback({
+        type: 'warning',
+        message: 'كلمتا المرور غير متطابقتين.',
       });
       return;
     }
     setLoading(true);
     try {
-      await loginUserWithEmail(targetEmail, password);
+      const ok = await updatePassword(newPassword);
+      if (ok) {
+        setNewPassword('');
+        setConfirmNewPassword('');
+      }
     } finally {
       setLoading(false);
     }
@@ -297,6 +311,7 @@ export const AuthModal: React.FC = () => {
             {authStep === 'register' && 'إنشاء حساب مطور حقيقي'}
             {authStep === 'verify' && 'تأكيد وتفعيل البريد الإلكتروني'}
             {authStep === 'forgot_password' && 'استعادة كلمة المرور'}
+            {authStep === 'reset_password' && 'تعيين كلمة مرور جديدة'}
             {authStep === 'profile' && 'إعداد الملف الشخصي والصورة'}
             {authStep === 'identity_recovery' && 'استعادة وربط الهوية (Identity Recovery)'}
           </h3>
@@ -305,6 +320,7 @@ export const AuthModal: React.FC = () => {
             {authStep === 'register' && 'سجل حسابك الحقيقي للبدء في نشر بطاقات التطبيقات والتبادل'}
             {authStep === 'verify' && 'التحقق من البريد الإلكتروني إلزامي لتنشيط حسابك وضمان أمان المنصة'}
             {authStep === 'forgot_password' && 'أدخل بريدك الإلكتروني لتلقي رابط إعادة التعيين الآمن'}
+            {authStep === 'reset_password' && 'أدخل كلمة المرور الجديدة لتأمين حسابك واستئناف الدخول'}
             {authStep === 'profile' && 'تعديل اسمك وصورتك الشخصية الظاهرة في بطاقاتك المنشورة'}
             {authStep === 'identity_recovery' && 'تم اكتشاف تعارض في معرّف الحساب. أدخل مفتاح الاسترداد الخاص بك لربط الحساب الأصلي بأمان.'}
           </p>
@@ -567,24 +583,6 @@ export const AuthModal: React.FC = () => {
               </div>
             )}
 
-            {needsVerifyPassword && (
-              <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">
-                  أدخل كلمة المرور للتحقق أو إعادة الإرسال <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full pr-10 pl-3 py-2.5 rounded-2xl bg-slate-800 border border-slate-700 text-xs text-white outline-none focus:ring-2 focus:ring-indigo-500/20"
-                  />
-                </div>
-              </div>
-            )}
-
             <div className="space-y-2.5">
               <button
                 type="button"
@@ -666,6 +664,66 @@ export const AuthModal: React.FC = () => {
             >
               <KeyRound className="w-4 h-4" />
               <span>{loading ? 'جاري الإرسال...' : 'إرسال رابط استعادة كلمة المرور'}</span>
+            </button>
+
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={() => switchAuthStep('login')}
+                className="text-xs font-bold text-indigo-400 hover:underline"
+              >
+                العودة إلى تسجيل الدخول
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* STEP: Reset Password (after clicking Supabase recovery email link) */}
+        {authStep === 'reset_password' && (
+          <form onSubmit={handleUpdatePasswordSubmit} className="space-y-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1">
+                كلمة المرور الجديدة (6 أحرف فأكثر) <span className="text-rose-500">*</span>
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full pr-10 pl-3 py-2.5 rounded-2xl bg-slate-800 border border-slate-700 text-xs text-white outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1">
+                تأكيد كلمة المرور الجديدة <span className="text-rose-500">*</span>
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full pr-10 pl-3 py-2.5 rounded-2xl bg-slate-800 border border-slate-700 text-xs text-white outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 rounded-2xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition-colors shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              <KeyRound className="w-4 h-4" />
+              <span>{loading ? 'جاري التحديث...' : 'حفظ كلمة المرور الجديدة'}</span>
             </button>
 
             <div className="text-center">
@@ -768,7 +826,7 @@ export const AuthModal: React.FC = () => {
           <form onSubmit={handleIdentityRecoverySubmit} className="space-y-4">
             <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs leading-relaxed">
               <p className="font-bold mb-1">تعارض في معرّف الهوية (IDENTITY_EMAIL_CONFLICT)</p>
-              <p>حسابك مسجل في Firebase ولكن معرّفه الجديد لا يطابق السجل القديم في قاعدة البيانات. أدخل مفتاح الاسترداد المخصص لحسابك لإتمام عملية الربط الفوري.</p>
+              <p>حسابك مسجل في قاعدة البيانات بمعرّف مختلف عن معرّف الجلسة الحالي. أدخل مفتاح الاسترداد المخصص لحسابك لإتمام عملية الربط الآمن.</p>
             </div>
 
             <div>
