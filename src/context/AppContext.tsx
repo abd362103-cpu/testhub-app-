@@ -29,8 +29,6 @@ import {
   PublishIndividualCardResult,
   StartIndividualTestResult,
   AdminStarDashboardState,
-  IdentityAuditSummary,
-  IdentityConflictInspection,
 } from '../types';
 import type { Session, User as SupabaseAuthUser } from '@supabase/supabase-js';
 import {
@@ -363,8 +361,6 @@ interface AppContextType {
     delta: number,
     reason: string
   ) => Promise<UserWallet>;
-  adminAuditIdentityAndStorageSummary: () => Promise<IdentityAuditSummary>;
-  adminInspectIdentityConflicts: () => Promise<IdentityConflictInspection>;
 
   findCardByLocalLinkOrCode: (linkOrCode: string) => TestCard | undefined;
   toggleCardStatus: (cardId: string) => Promise<void>;
@@ -2228,23 +2224,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return updatedWallet;
   };
 
-  const adminAuditIdentityAndStorageSummary = async (): Promise<IdentityAuditSummary> => {
-    if (!isAdmin) {
-      throw new Error('فحص تكامل الهويات والتخزين متاح للأدمن الأعلى فقط.');
-    }
-    return supabaseData.adminAuditIdentityAndStorageSummary();
-  };
-
-  const adminInspectIdentityConflicts = async (): Promise<IdentityConflictInspection> => {
-    if (!isAdmin) {
-      throw new Error('فحص تعارضات الهوية متاح للأدمن الأعلى فقط.');
-    }
-    return supabaseData.adminInspectIdentityConflicts();
-  };
-
-  // ==========================================================================
-  // Cards & Moderation Actions
-  // ==========================================================================
 
   const findCardByLocalLinkOrCode = (linkOrCode: string): TestCard | undefined => {
     if (!linkOrCode) return undefined;
@@ -2685,8 +2664,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         adminUnfreezeUser,
         adminRestoreCard,
         adminAdjustUserStars,
-        adminAuditIdentityAndStorageSummary,
-        adminInspectIdentityConflicts,
 
         findCardByLocalLinkOrCode,
         toggleCardStatus,
