@@ -382,6 +382,7 @@ interface AppContextType {
   ) => Promise<UserAccount | undefined>;
   deleteUserAccount: (userId: string) => Promise<void>;
   deleteTestCard: (cardId: string) => Promise<boolean>;
+  updateCardDetails: (cardId: string, updates: Partial<TestCard>) => Promise<void>;
   markNotificationsRead: () => Promise<void>;
   addToast: (
     title: string,
@@ -2315,6 +2316,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const updateCardDetails = async (cardId: string, updates: Partial<TestCard>) => {
+    const card = cards.find((item) => item.id === cardId);
+    if (!card || (!isAdmin && card.ownerId !== currentUser?.id)) {
+      throw new Error('لا يمكنك تعديل بطاقة لا تملكها.');
+    }
+    const safeUpdates: Partial<TestCard> = {
+      appName: updates.appName,
+      appIcon: updates.appIcon,
+      groupUrl: updates.groupUrl,
+      webOptInUrl: updates.webOptInUrl,
+      downloadUrl: updates.downloadUrl,
+      packageName: updates.packageName,
+    };
+    try {
+      await supabaseData.updateCard(cardId, safeUpdates);
+      setCards((prev) => prev.map((item) => item.id === cardId ? { ...item, ...safeUpdates } : item));
+      addToast('تم تحديث البطاقة', 'تم حفظ بيانات البطاقة بنجاح.', 'success');
+    } catch (err) {
+      addToast('تعذر تعديل البطاقة', formatSupabaseError(err, 'فشل حفظ تعديلات البطاقة.'), 'error');
+      throw err;
+    }
+  };
+
   const deleteTestCard = async (cardId: string): Promise<boolean> => {
     try {
       await supabaseData.deleteCardWithCascade(cardId);
@@ -2757,6 +2781,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateUserGovernance,
         deleteUserAccount,
         deleteTestCard,
+        updateCardDetails,
         markNotificationsRead,
         addToast,
 
