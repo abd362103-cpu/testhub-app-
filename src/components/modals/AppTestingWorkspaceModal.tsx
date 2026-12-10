@@ -923,6 +923,11 @@ export const AppTestingWorkspaceModal: React.FC = () => {
           ) : (
             /* Owner Incoming Proofs Review Tab */
             <div className="space-y-3">
+              <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-3 text-[11px] leading-relaxed text-amber-100">
+                كل إثبات تقبله يمنح المختبر نجمة واحدة. تُستخدم نجمة الحجز الأولى لإثبات التثبيت،
+                وبعدها يُخصم ثمن كل إثبات يومي من رصيد هذه البطاقة أولاً ثم رصيدك العام.
+                إذا لم يتوفر رصيد كافٍ، يبقى الإثبات بانتظار المراجعة حتى توفر النجوم؛ ولن تُمنح مكافأة بلا خصم فعلي.
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 {(
                   [
