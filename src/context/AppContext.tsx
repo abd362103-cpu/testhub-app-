@@ -366,6 +366,7 @@ interface AppContextType {
   toggleCardStatus: (cardId: string) => Promise<void>;
   togglePinCard: (cardId: string) => Promise<void>;
   toggleSuspendCard: (cardId: string) => Promise<void>;
+  setCardHidden: (cardId: string, isHidden: boolean) => Promise<void>;
   updateUserAccountStatus: (
     userId: string,
     updates: { isAdmin?: boolean; isBanned?: boolean; isRestricted?: boolean }
@@ -2405,6 +2406,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const setCardHidden = async (cardId: string, isHidden: boolean) => {
+    if (!isAdmin && !hasStaffPermission('manage_cards')) {
+      addToast('صلاحية غير متاحة', 'إخفاء البطاقات متاح للإدارة فقط.', 'warning');
+      return;
+    }
+    const card = cards.find((item) => item.id === cardId);
+    if (!card) return;
+    try {
+      await supabaseData.setCardHidden(cardId, isHidden);
+      setCards((prev) =>
+        prev.map((item) => item.id === cardId ? { ...item, isHidden } : item)
+      );
+      addToast(
+        isHidden ? 'تم إخفاء البطاقة' : 'تم إظهار البطاقة',
+        isHidden
+          ? `لن تظهر بطاقة (${card.appName}) للمستخدمين، مع الاحتفاظ ببياناتها وسجلها المالي.`
+          : `عادت بطاقة (${card.appName}) للظهور للمستخدمين.`,
+        isHidden ? 'warning' : 'success'
+      );
+    } catch (err) {
+      addToast('تعذر تغيير ظهور البطاقة', formatSupabaseError(err, 'فشل تحديث حالة الظهور.'), 'error');
+      throw err;
+    }
+  };
+
   const updateUserAccountStatus = async (
     userId: string,
     updates: { isAdmin?: boolean; isBanned?: boolean; isRestricted?: boolean }
@@ -2726,6 +2752,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleCardStatus,
         togglePinCard,
         toggleSuspendCard,
+        setCardHidden,
         updateUserAccountStatus,
         updateUserGovernance,
         deleteUserAccount,
