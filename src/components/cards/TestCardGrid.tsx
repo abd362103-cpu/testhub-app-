@@ -433,11 +433,11 @@ export const TestCardGrid: React.FC = () => {
                     <span className="tabular-nums">+{card.rewardStarsSnapshot} ⭐</span>
                   </div>
                   <p className="text-[10px] text-amber-200/80 tabular-nums">
-                    إثبات التثبيت +{card.downloadRewardSnapshot}⭐ + يومي +{card.dailyRewardSnapshot}⭐ ×{' '}
+                    إثبات التثبيت والاختبار الأول +{card.downloadRewardSnapshot}⭐ + يومي +{card.dailyRewardSnapshot}⭐ ×{' '}
                     {card.maxDailyDays} يوماً
                   </p>
                   <p className="text-[10px] text-amber-100/75 leading-relaxed">
-                    تُصرف نجمة واحدة عن كل إثبات يقبله صاحب التطبيق؛ والمكافأة ليست دفعة مسبقة.
+                    تُصرف نجمتان عند قبول إثبات التثبيت الأول (التنزيل + الاختبار)، ثم نجمة لكل إثبات يومي مقبول؛ والمكافآت ليست دفعة مسبقة.
                   </p>
                 </div>
 
@@ -612,8 +612,8 @@ export const TestCardGrid: React.FC = () => {
               </dt>
               <dd className="text-xs sm:text-sm text-slate-400 leading-relaxed">
                 تحصل فور نشر أي تطبيق على +{starSettings.publishRewardStars} ⭐، وعند اختبار تطبيقات
-                زملائك تكسب +{starSettings.downloadProofRewardStars} ⭐ لإثبات التنزيل و+
-                {starSettings.dailyProofRewardStars} ⭐ لكل يوم اختبار مقبول لمدة{' '}
+                زملائك تكسب +{starSettings.downloadProofRewardStars} ⭐ لإثبات التثبيت الأول (التنزيل والاختبار) و+
+                {starSettings.dailyProofRewardStars} ⭐ لكل إثبات يومي مقبول مرة كل 24 ساعة لمدة{' '}
                 {starSettings.testingDurationDays} يوماً، إضافةً لمكافأة التزام +
                 {starSettings.commitmentBonusStars} ⭐ عند الإتمام بلا مخالفات.
               </dd>
