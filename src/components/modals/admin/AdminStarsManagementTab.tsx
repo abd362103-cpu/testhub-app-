@@ -287,15 +287,18 @@ const AdminStarsManagementTab: React.FC = () => {
             {[
               {
                 key: 'publishRewardStars' as const,
-                label: 'رصيد تمويل البطاقة عند النشر ⭐',
+                label: 'رصيد تمويل البطاقة عند النشر ⭐ (ثابت)',
+                fixed: true,
               },
               {
                 key: 'downloadProofRewardStars' as const,
-                label: 'مكافأة إثبات التحميل ⭐',
+                label: 'مكافأة إثبات التثبيت ⭐ (ثابت)',
+                fixed: true,
               },
               {
                 key: 'dailyProofRewardStars' as const,
-                label: 'مكافأة الإثبات اليومي ⭐',
+                label: 'مكافأة الإثبات اليومي ⭐ (ثابت)',
+                fixed: true,
               },
               {
                 key: 'missedDayPenaltyStars' as const,
@@ -331,12 +334,17 @@ const AdminStarsManagementTab: React.FC = () => {
                   type="number"
                   min={field.key === 'testingDurationDays' || field.key === 'graceDaysBeforeCardDelete' || field.key === 'maxViolationsBeforeFreeze' ? 1 : 0}
                   value={settingsDraft[field.key]}
+                  disabled={Boolean(field.fixed)}
                   onChange={(e) => updateNumberField(field.key, e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-black text-amber-300 tabular-nums outline-none focus:border-amber-500"
+                  className={`w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-black text-amber-300 tabular-nums outline-none focus:border-amber-500 ${field.fixed ? 'opacity-70 cursor-not-allowed' : ''}`}
                 />
               </label>
             ))}
           </div>
+          <p className="text-[11px] text-amber-200/80 leading-relaxed">
+            ثوابت نظام النجوم: يحصل الحساب الجديد على 5 نجوم مرة واحدة، وتمويل كل بطاقة جديدة 5 نجوم خاصة بها،
+            ومكافأة إثبات التثبيت والإثبات اليومي نجمة واحدة لكل إثبات مقبول. بعد نفاد رصيد البطاقة يُستخدم الرصيد العام لصاحبها.
+          </p>
 
           {/* Automatic Badge Progression Rules */}
           <div className="p-3.5 rounded-2xl bg-slate-800/40 border border-slate-700/80 space-y-3">
