@@ -545,7 +545,7 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                       أبقِ التطبيق مثبتاً على هاتفك طوال مدة الاختبار ({selectedTask.targetDays} يوماً)، وافتحه يومياً.
                       إثبات التثبيت الأول يكون بلقطة شاشة من صفحة التطبيق في Google Play بعد التثبيت،
                       ثم ارفع كل يوم لقطة شاشة حديثة من داخل التطبيق لإثبات استخدامه.
-                      تُصرف نجمة واحدة عن كل إثبات يقبله صاحب التطبيق.
+                      يُصرف نجمتان معاً عند قبول إثبات التثبيت الأول (نجمة للتنزيل ونجمة للاختبار)، ثم نجمة عن كل إثبات يومي مقبول، بحد إثبات واحد كل 24 ساعة.
                     </div>
 
                     {/* Phase 1: Mandatory 4-Step Sequential Verification */}
@@ -728,7 +728,7 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-black text-white">
-                              4. إثبات التنزيل (+{selectedTask.downloadRewardStars} ⭐)
+                              4. إثبات التنزيل والاختبار (+{selectedTask.downloadRewardStars} ⭐)
                             </span>
                             <span className="text-[10px] font-black">
                               {selectedTask.downloadProofStatus === 'accepted'
@@ -762,8 +762,8 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                                     <Upload className="w-3.5 h-3.5" />
                                     <span>
                                       {selectedTask.downloadProofStatus === 'rejected'
-                                        ? 'إعادة رفع لقطة إثبات التنزيل'
-                                        : 'رفع لقطة شاشة إثبات التنزيل'}
+                                        ? 'إعادة رفع لقطة إثبات التنزيل والاختبار'
+                                        : 'رفع لقطة شاشة إثبات التنزيل والاختبار (+2⭐)'}
                                     </span>
                                   </>
                                 )}
@@ -825,7 +825,7 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                           <div className="p-4 rounded-2xl border border-slate-800 bg-slate-900 space-y-3">
                             <div className="flex items-center justify-between gap-2 text-xs">
                               <span className="font-black text-white">
-                                إثبات اليوم ({serverUtcDate} UTC) — المكافأة +{selectedTask.dailyRewardStars} ⭐
+                                الإثبات اليومي — المكافأة +{selectedTask.dailyRewardStars} ⭐ (مرة كل 24 ساعة)
                               </span>
                               {todaysDailyProof && (
                                 <span
@@ -902,7 +902,7 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                       <div className="p-3.5 rounded-2xl border border-slate-800 bg-slate-900/70 text-xs text-slate-400 flex items-center gap-2">
                         <Lock className="w-4 h-4 text-amber-400 shrink-0" />
                         <span>
-                          تُفتح مهام الإثباتات اليومية لمدة 14 يوماً تلقائياً فور اعتماد «إثبات التنزيل»
+                          يُتاح إثبات يومي واحد كل 24 ساعة لمدة 14 يوماً بعد اعتماد إثبات التثبيت الأول
                           من قِبل صاحب التطبيق أو الإدارة.
                         </span>
                       </div>
@@ -959,8 +959,8 @@ export const AppTestingWorkspaceModal: React.FC = () => {
             /* Owner Incoming Proofs Review Tab */
             <div className="space-y-3">
               <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-3 text-[11px] leading-relaxed text-amber-100">
-                كل إثبات تقبله يمنح المختبر نجمة واحدة. تُستخدم نجمة الحجز الأولى لإثبات التثبيت،
-                وبعدها يُخصم ثمن كل إثبات يومي من رصيد هذه البطاقة أولاً ثم رصيدك العام.
+                إثبات التثبيت الأول يمنح المختبر نجمتين معاً (التنزيل + الاختبار)، ثم نجمة لكل إثبات يومي مقبول مرة كل 24 ساعة. تُستخدم نجمتا الحجز الأوليتان،
+                وبعدها تُخصم نجمة كل إثبات يومي من رصيد هذه البطاقة أولاً ثم رصيدك العام.
                 إذا لم يتوفر رصيد كافٍ، يبقى الإثبات بانتظار المراجعة حتى توفر النجوم؛ ولن تُمنح مكافأة بلا خصم فعلي.
               </div>
               <div className="flex flex-wrap items-center gap-2">
