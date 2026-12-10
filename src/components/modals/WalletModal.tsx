@@ -122,7 +122,7 @@ export const WalletModal: React.FC = () => {
             <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5">
               <p className="text-[11px] text-amber-300 font-bold flex items-center gap-1">
                 <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                <span>الرصيد المتاح</span>
+                <span>الرصيد العام المتاح</span>
               </p>
               <p className="text-xl font-black text-white mt-1 tabular-nums">{available} ⭐</p>
             </div>
@@ -130,7 +130,7 @@ export const WalletModal: React.FC = () => {
             <div className="rounded-2xl border border-indigo-500/35 bg-indigo-500/10 p-3.5">
               <p className="text-[11px] text-indigo-300 font-bold flex items-center gap-1">
                 <Lock className="w-3.5 h-3.5 text-indigo-400" />
-                <span>المحجوز مؤقتاً</span>
+                <span>المحجوز من الرصيد العام</span>
               </p>
               <p className="text-xl font-black text-white mt-1 tabular-nums">{reserved} ⭐</p>
             </div>
@@ -173,6 +173,10 @@ export const WalletModal: React.FC = () => {
               </span>
             </div>
           </div>
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            هذا هو رصيدك العام. عند تمويل اختبارات تطبيقاتك يُستهلك رصيد البطاقة الخاص أولاً،
+            ثم يُخصم النقص من هذا الرصيد العام. أرصدة البطاقات الأخرى تبقى مستقلة ولا تنتقل بينها.
+          </p>
 
           {/* Tabs */}
           <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-950 border border-slate-800">
