@@ -450,12 +450,15 @@ function normalizeStaffPermissions(raw: unknown): StaffPermissions {
 }
 
 export function mapUserRow(row: any): UserAccount {
+  // Database table reads use snake_case, while sync_verified_user_profile_atomic
+  // deliberately returns a camelCase JSON object. Accept both shapes so the RPC
+  // result does not silently turn a verified account into an unverified profile.
   return {
     id: row?.id ?? '',
     email: row?.email ?? '',
     name: row?.name ?? 'مطور TestHub',
-    avatarUrl: row?.avatar_url ?? '',
-    isEmailVerified: Boolean(row?.is_email_verified ?? false),
+    avatarUrl: row?.avatar_url ?? row?.avatarUrl ?? '',
+    isEmailVerified: Boolean(row?.is_email_verified ?? row?.isEmailVerified ?? false),
     isAdmin: Boolean(row?.is_admin ?? row?.isAdmin ?? false),
     isBanned: Boolean(row?.is_banned ?? row?.isBanned ?? false),
     isRestricted: Boolean(row?.is_restricted ?? row?.isRestricted ?? false),
@@ -464,7 +467,7 @@ export function mapUserRow(row: any): UserAccount {
     staffRole: normalizeStaffRole(row?.staff_role ?? row?.staffRole),
     staffPermissions: normalizeStaffPermissions(row?.staff_permissions ?? row?.staffPermissions),
     negativeNotesCount: Number(row?.negative_notes_count ?? row?.negativeNotesCount ?? 0) || 0,
-    createdAt: row?.created_at ?? new Date().toISOString(),
+    createdAt: row?.created_at ?? row?.createdAt ?? new Date().toISOString(),
   };
 }
 
