@@ -2015,6 +2015,10 @@ export class SupabaseDataService {
       assertSafePersistedImageUrl(partial.appIcon, 'أيقونة التطبيق');
       payload.app_icon_url = partial.appIcon;
     }
+    if (partial.groupUrl !== undefined) payload.group_url = partial.groupUrl;
+    if (partial.webOptInUrl !== undefined) payload.opt_in_url = partial.webOptInUrl;
+    if (partial.downloadUrl !== undefined) payload.play_store_url = partial.downloadUrl;
+    if (partial.packageName !== undefined) payload.package_name = partial.packageName;
     if (partial.isPaused !== undefined) payload.is_paused = partial.isPaused;
     if (partial.isPinned !== undefined) payload.is_pinned = partial.isPinned;
     if (partial.isSuspended !== undefined) {
