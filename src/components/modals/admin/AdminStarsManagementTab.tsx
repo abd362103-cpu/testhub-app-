@@ -288,7 +288,6 @@ const AdminStarsManagementTab: React.FC = () => {
               {
                 key: 'publishRewardStars' as const,
                 label: 'رصيد تمويل البطاقة عند النشر ⭐ (ثابت)',
-                fixed: true,
               },
               {
                 key: 'downloadProofRewardStars' as const,
@@ -334,9 +333,9 @@ const AdminStarsManagementTab: React.FC = () => {
                   type="number"
                   min={field.key === 'testingDurationDays' || field.key === 'graceDaysBeforeCardDelete' || field.key === 'maxViolationsBeforeFreeze' ? 1 : 0}
                   value={settingsDraft[field.key]}
-                  disabled={Boolean(field.fixed)}
+                  disabled={['publishRewardStars', 'downloadProofRewardStars', 'dailyProofRewardStars'].includes(field.key)}
                   onChange={(e) => updateNumberField(field.key, e.target.value)}
-                  className={`w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-black text-amber-300 tabular-nums outline-none focus:border-amber-500 ${field.fixed ? 'opacity-70 cursor-not-allowed' : ''}`}
+                  className={`w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-black text-amber-300 tabular-nums outline-none focus:border-amber-500 ${['publishRewardStars', 'downloadProofRewardStars', 'dailyProofRewardStars'].includes(field.key) ? 'opacity-70 cursor-not-allowed' : ''}`}
                 />
               </label>
             ))}
