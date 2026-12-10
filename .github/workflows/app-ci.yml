@@ -5,7 +5,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
   push:
-    branches: [fix/native-supabase-auth-cleanup]
+    branches: [main, fix/native-supabase-auth-cleanup]
   workflow_dispatch:
 
 permissions:
