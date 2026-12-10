@@ -410,6 +410,8 @@ export function mapCardRow(row: any): TestCard {
     isPinned: Boolean(row.is_pinned ?? false),
     isSuspended: Boolean(row.is_suspended ?? false),
     isHidden: Boolean(row.is_hidden ?? false),
+    frameStyle: row.frame_style ?? 'none',
+    frameScope: row.frame_scope ?? 'both',
     createdAt: row.created_at ?? new Date().toISOString(),
   };
 }
@@ -2043,6 +2045,27 @@ export class SupabaseDataService {
     if (data) {
       this.upsertCardCache(mapCardRow(data));
     }
+  }
+
+  public async setCardFrame(cardId: string, frameStyle: string, frameScope: string): Promise<void> {
+    this.assertAuthenticatedSession('تغيير إطار البطاقة');
+    const { data, error } = await supabase.rpc('admin_set_card_frame_atomic', {
+      p_card_id: cardId,
+      p_frame_style: frameStyle,
+      p_frame_scope: frameScope,
+    });
+    if (error) {
+      throw new Error(formatSupabaseError(error, 'تعذر تطبيق إطار البطاقة.'));
+    }
+    const { data: row, error: fetchError } = await supabase
+      .from('cards')
+      .select('*')
+      .eq('id', cardId)
+      .maybeSingle();
+    if (fetchError) {
+      throw new Error(formatSupabaseError(fetchError, 'تم تطبيق الإطار لكن تعذر تحديث البطاقة محلياً.'));
+    }
+    if (row) this.upsertCardCache(mapCardRow(row));
   }
 
   public async setCardHidden(cardId: string, isHidden: boolean): Promise<void> {
