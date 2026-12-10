@@ -68,7 +68,7 @@ export const DEFAULT_ANNOUNCEMENT_MARQUEE_SETTINGS: AnnouncementMarqueeSettings 
 
 export const DEFAULT_STAR_SYSTEM_SETTINGS: StarSystemSettings = {
   publishRewardStars: 5,
-  downloadProofRewardStars: 1,
+  downloadProofRewardStars: 2,
   dailyProofRewardStars: 1,
   missedDayPenaltyStars: 2,
   commitmentBonusStars: 5,
@@ -371,7 +371,7 @@ export function mapCardRow(row: any): TestCard {
   const webOptInUrl = row.web_opt_in_url ?? row.opt_in_url ?? '';
   const packageName =
     row.package_name ?? extractPackageNameFromAppUrls(downloadUrl, webOptInUrl) ?? undefined;
-  const dlSnap = Number(row.download_reward_snapshot ?? 1);
+  const dlSnap = Number(row.download_reward_snapshot ?? 2);
   const dailySnap = Number(row.daily_reward_snapshot ?? 1);
   const maxDays = Number(row.max_daily_days ?? 14) || 14;
   const rewardSnap = Number(row.reward_stars_snapshot ?? dlSnap + dailySnap * maxDays);
@@ -386,8 +386,8 @@ export function mapCardRow(row: any): TestCard {
     appName: row.app_name ?? '',
     packageName,
     status: normalizeCardStatus(row),
-    rewardStarsSnapshot: Number.isFinite(rewardSnap) ? rewardSnap : 15,
-    downloadRewardSnapshot: Number.isFinite(dlSnap) ? dlSnap : 1,
+    rewardStarsSnapshot: Number.isFinite(rewardSnap) ? rewardSnap : 16,
+    downloadRewardSnapshot: Number.isFinite(dlSnap) ? dlSnap : 2,
     dailyRewardSnapshot: Number.isFinite(dailySnap) ? dailySnap : 1,
     requiredTestersCount:
       row.required_testers_count !== undefined && row.required_testers_count !== null
@@ -817,7 +817,7 @@ export function mapStarSettingsRow(raw: any): StarSystemSettings {
   return {
     publishRewardStars: Number(raw.publish_reward_stars ?? raw.publishRewardStars ?? 5),
     downloadProofRewardStars: Number(
-      raw.download_proof_reward_stars ?? raw.downloadProofRewardStars ?? 3
+      raw.download_proof_reward_stars ?? raw.downloadProofRewardStars ?? 2
     ),
     dailyProofRewardStars: Number(raw.daily_proof_reward_stars ?? raw.dailyProofRewardStars ?? 1),
     missedDayPenaltyStars: Number(raw.missed_day_penalty_stars ?? raw.missedDayPenaltyStars ?? 2),
@@ -889,9 +889,9 @@ export function mapTaskRow(raw: any): IndividualTestTask {
     downloadLinkClickedAt: raw.download_link_clicked_at ?? null,
     downloadProofStatus: raw.download_proof_status ?? 'not_submitted',
     downloadProofRewarded: Boolean(raw.download_proof_rewarded),
-    downloadRewardStars: Number(raw.download_reward_stars ?? 1),
+    downloadRewardStars: Number(raw.download_reward_stars ?? 2),
     dailyRewardStars: Number(raw.daily_reward_stars ?? 1),
-    reservedStarsTotal: Number(raw.reserved_stars_total ?? 15),
+    reservedStarsTotal: Number(raw.reserved_stars_total ?? 2),
     reservedStarsRemaining: Number(raw.reserved_stars_remaining ?? 0),
     cardReservedStarsRemaining: Number(raw.card_reserved_stars_remaining ?? 0),
     walletReservedStarsRemaining: Number(raw.wallet_reserved_stars_remaining ?? raw.reserved_stars_remaining ?? 0),
