@@ -412,6 +412,8 @@ export function mapCardRow(row: any): TestCard {
     isHidden: Boolean(row.is_hidden ?? false),
     frameStyle: row.frame_style ?? 'none',
     frameScope: row.frame_scope ?? 'both',
+    frameColor: row.frame_color ?? '#fbbf24',
+    frameThickness: Number(row.frame_thickness ?? 2) || 2,
     createdAt: row.created_at ?? new Date().toISOString(),
   };
 }
@@ -2047,12 +2049,14 @@ export class SupabaseDataService {
     }
   }
 
-  public async setCardFrame(cardId: string, frameStyle: string, frameScope: string): Promise<void> {
+  public async setCardFrame(cardId: string, frameStyle: string, frameScope: string, frameColor: string, frameThickness: number): Promise<void> {
     this.assertAuthenticatedSession('تغيير إطار البطاقة');
     const { data, error } = await supabase.rpc('admin_set_card_frame_atomic', {
       p_card_id: cardId,
       p_frame_style: frameStyle,
       p_frame_scope: frameScope,
+      p_frame_color: frameColor,
+      p_frame_thickness: frameThickness,
     });
     if (error) {
       throw new Error(formatSupabaseError(error, 'تعذر تطبيق إطار البطاقة.'));
