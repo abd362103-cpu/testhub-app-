@@ -90,6 +90,22 @@ describe('Individual Star System & Security Suite', () => {
   it('maps StarSystemSettings and UserWallet accurately with defaults and overrides', () => {
     const defaults = mapStarSettingsRow(null);
     expect(defaults).toEqual(DEFAULT_STAR_SYSTEM_SETTINGS);
+    expect(defaults.downloadProofRewardStars).toBe(2);
+    expect(mapStarSettingsRow({}).downloadProofRewardStars).toBe(2);
+    expect(mapCardRow({ id: 'card_default_rewards' }).rewardStarsSnapshot).toBe(16);
+    expect(mapCardRow({ id: 'card_default_rewards' }).downloadRewardSnapshot).toBe(2);
+    expect(mapTaskRow({
+      id: 'task_default_rewards',
+      card_id: 'card_default_rewards',
+      app_owner_id: 'owner_1',
+      tester_id: 'tester_1',
+    }).downloadRewardStars).toBe(2);
+    expect(mapTaskRow({
+      id: 'task_default_reserve',
+      card_id: 'card_default_rewards',
+      app_owner_id: 'owner_1',
+      tester_id: 'tester_1',
+    }).reservedStarsTotal).toBe(2);
 
     const custom = mapStarSettingsRow({
       publish_reward_stars: 8,
