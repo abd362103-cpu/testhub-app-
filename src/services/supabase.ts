@@ -852,8 +852,14 @@ export function formatSupabaseError(error: any, fallbackMessage: string): string
   if (lower.includes('rejection reason required')) {
     return 'يجب كتابة سبب الرفض بوضوح عند رفض الإثبات.';
   }
+  if (lower.includes('daily proof can be submitted only once every 24 hours')) {
+    return 'لا يمكنك إرسال إثبات جديد قبل مرور 24 ساعة كاملة على إرسال آخر إثبات مقبول.';
+  }
+  if (lower.includes('daily proof already pending review')) {
+    return 'لديك إثبات يومي قيد المراجعة بالفعل. انتظر نتيجة المراجعة قبل إرسال إثبات آخر.';
+  }
   if (lower.includes('daily proof already submitted')) {
-    return 'تم رفع الإثبات اليومي لهذا التطبيق اليوم (بتوقيت UTC) بالفعل.';
+    return 'يوجد إثبات يومي مسجل لهذه المهمة؛ لا يمكن تكرار الإرسال.';
   }
   if (lower.includes('bucket not found') || lower.includes('no such bucket')) {
     return 'حاوية التخزين المطلوبة غير موجودة في Supabase Storage.';
