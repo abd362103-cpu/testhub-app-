@@ -174,6 +174,7 @@ export interface TestCard {
   isPaused?: boolean;
   isPinned?: boolean;
   isSuspended?: boolean;
+  isHidden?: boolean;
   createdAt: string;
 }
 
