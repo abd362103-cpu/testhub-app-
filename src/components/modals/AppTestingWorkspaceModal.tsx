@@ -26,6 +26,27 @@ import {
   type StrictIndividualProofUploadResult,
 } from '../../services/imageService';
 import { IndividualProof, IndividualTestTask } from '../../types';
+import { validateGoogleGroupUrl } from '../../utils/appUrlValidator';
+
+function openExternalUrl(raw?: string | null): void {
+  const safeUrl = toSafeExternalUrl(raw);
+  if (!safeUrl) return;
+
+  // Open synchronously from the user's click so Android/browser popup policies
+  // recognize the action. If the embedded preview blocks a new window, navigate
+  // the current tab instead of leaving the tester on the app's preview server.
+  try {
+    const openedWindow = window.open(safeUrl, '_blank');
+    if (openedWindow) {
+      openedWindow.opener = null;
+      return;
+    }
+  } catch {
+    // Fall through to same-tab navigation when popups are unavailable.
+  }
+
+  window.location.assign(safeUrl);
+}
 
 function toSafeExternalUrl(raw?: string | null): string | undefined {
   const trimmed = (raw || '').trim();
@@ -200,7 +221,11 @@ export const AppTestingWorkspaceModal: React.FC = () => {
     return cards.find((c) => c.id === selectedTask.cardId) || null;
   }, [cards, selectedTask]);
 
-  const resolvedGroupUrl = toSafeExternalUrl(selectedTask?.groupUrl || selectedTaskCard?.groupUrl);
+  const rawGroupUrl = selectedTask?.groupUrl || selectedTaskCard?.groupUrl || '';
+  const groupUrlValidation = validateGoogleGroupUrl(rawGroupUrl);
+  const resolvedGroupUrl = groupUrlValidation.valid
+    ? groupUrlValidation.normalizedUrl
+    : toSafeExternalUrl(rawGroupUrl);
   const resolvedWebOptInUrl = toSafeExternalUrl(
     selectedTask?.webOptInUrl || selectedTaskCard?.webOptInUrl
   );
@@ -551,6 +576,10 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                                 href={resolvedGroupUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  openExternalUrl(resolvedGroupUrl);
+                                }}
                                 className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 font-bold inline-flex items-center gap-1 text-[11px]"
                               >
                                 <ExternalLink className="w-3 h-3" />
@@ -598,6 +627,10 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                                 href={resolvedWebOptInUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  openExternalUrl(resolvedWebOptInUrl);
+                                }}
                                 className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 font-bold inline-flex items-center gap-1 text-[11px]"
                               >
                                 <ExternalLink className="w-3 h-3" />
@@ -646,7 +679,9 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                                   href={resolvedDownloadUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  onClick={() => {
+                                  onClick={(event) => {
+                                    event.preventDefault();
+                                    openExternalUrl(resolvedDownloadUrl);
                                     if (stepBusy !== `${selectedTask.id}:play_store_click`) {
                                       void handleStep(selectedTask.id, 'play_store_click');
                                     }
