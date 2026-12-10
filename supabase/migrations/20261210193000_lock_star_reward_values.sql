@@ -585,3 +585,16 @@ BEGIN
   );
 END;
 $function$;
+
+
+-- Keep schema defaults aligned for any future inserts that omit snapshots.
+ALTER TABLE public.individual_test_tasks
+  ALTER COLUMN download_reward_stars SET DEFAULT 1,
+  ALTER COLUMN daily_reward_stars SET DEFAULT 1,
+  ALTER COLUMN reserved_stars_total SET DEFAULT 15,
+  ALTER COLUMN reserved_stars_remaining SET DEFAULT 15;
+
+ALTER TABLE public.star_system_settings
+  ALTER COLUMN publish_reward_stars SET DEFAULT 5,
+  ALTER COLUMN download_proof_reward_stars SET DEFAULT 1,
+  ALTER COLUMN daily_proof_reward_stars SET DEFAULT 1;
