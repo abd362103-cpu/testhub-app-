@@ -79,6 +79,7 @@ export const TestCardGrid: React.FC = () => {
     startTestingApp,
     openTestingWorkspace,
     deleteTestCard,
+    updateCardDetails,
     setCardHidden,
     getUserTrustProfile,
     setIsViolationsModalOpen,
@@ -91,6 +92,13 @@ export const TestCardGrid: React.FC = () => {
   const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
   const [deletingCardId, setDeletingCardId] = useState<string | null>(null);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [editingCardId, setEditingCardId] = useState<string | null>(null);
+  const [editAppName, setEditAppName] = useState('');
+  const [editAppIcon, setEditAppIcon] = useState('');
+  const [editGroupUrl, setEditGroupUrl] = useState('');
+  const [editOptInUrl, setEditOptInUrl] = useState('');
+  const [editDownloadUrl, setEditDownloadUrl] = useState('');
+  const [editPackageName, setEditPackageName] = useState('');
 
   const usersById = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
   const myTaskByCardId = useMemo(
@@ -164,6 +172,22 @@ export const TestCardGrid: React.FC = () => {
       addToast('تعذر بدء الاختبار', msg, 'error');
     } finally {
       setStartingCardId(null);
+    }
+  };
+
+  const handleSaveCardEdits = async (cardId: string) => {
+    try {
+      await updateCardDetails(cardId, {
+        appName: editAppName.trim(),
+        appIcon: editAppIcon.trim(),
+        groupUrl: editGroupUrl.trim(),
+        webOptInUrl: editOptInUrl.trim(),
+        downloadUrl: editDownloadUrl.trim(),
+        packageName: editPackageName.trim(),
+      });
+      setEditingCardId(null);
+    } catch (err) {
+      addToast('تعذر حفظ التعديلات', err instanceof Error ? err.message : 'تحقق من البيانات وحاول مجدداً.', 'error');
     }
   };
 
@@ -576,6 +600,25 @@ export const TestCardGrid: React.FC = () => {
                   </span>
                 </div>
 
+                {isMine && editingCardId === card.id && (
+                  <form
+                    onSubmit={(event) => { event.preventDefault(); void handleSaveCardEdits(card.id); }}
+                    className="mb-3 grid grid-cols-1 gap-2 rounded-2xl border border-purple-500/30 bg-slate-950 p-3"
+                  >
+                    <p className="text-xs font-black text-purple-200">تعديل بيانات بطاقتك</p>
+                    <input value={editAppName} onChange={(event) => setEditAppName(event.target.value)} required maxLength={100} placeholder="اسم التطبيق" className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white" />
+                    <input value={editAppIcon} onChange={(event) => setEditAppIcon(event.target.value)} required placeholder="رابط أيقونة التطبيق" className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white" />
+                    <input value={editGroupUrl} onChange={(event) => setEditGroupUrl(event.target.value)} required placeholder="رابط مجموعة Google" className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white" />
+                    <input value={editOptInUrl} onChange={(event) => setEditOptInUrl(event.target.value)} required placeholder="رابط التسجيل (Opt-in)" className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white" />
+                    <input value={editDownloadUrl} onChange={(event) => setEditDownloadUrl(event.target.value)} required placeholder="رابط Google Play" className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white" />
+                    <input value={editPackageName} onChange={(event) => setEditPackageName(event.target.value)} placeholder="اسم الحزمة (اختياري)" className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white" />
+                    <div className="flex gap-2">
+                      <button type="submit" className="flex-1 rounded-xl bg-purple-600 px-3 py-2 text-xs font-black text-white hover:bg-purple-500">حفظ التعديلات</button>
+                      <button type="button" onClick={() => setEditingCardId(null)} className="rounded-xl bg-slate-800 px-3 py-2 text-xs font-bold text-slate-300">إلغاء</button>
+                    </div>
+                  </form>
+                )}
+
                 {/* Card Bottom CTA */}
                 <div className="mt-auto pt-2 border-t border-slate-800/80 flex items-center gap-2">
                   {(isAdmin || hasStaffPermission('manage_cards')) && (
@@ -590,6 +633,21 @@ export const TestCardGrid: React.FC = () => {
                   )}
                   {isMine ? (
                     <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditAppName(card.appName);
+                          setEditAppIcon(card.appIcon);
+                          setEditGroupUrl(card.groupUrl);
+                          setEditOptInUrl(card.webOptInUrl);
+                          setEditDownloadUrl(card.downloadUrl);
+                          setEditPackageName(card.packageName || '');
+                          setEditingCardId(card.id);
+                        }}
+                        className="shrink-0 rounded-2xl border border-sky-500/35 bg-sky-500/10 px-3 py-2.5 text-[11px] font-black text-sky-300 hover:bg-sky-500/20"
+                      >
+                        تعديل
+                      </button>
                       <button
                         type="button"
                         onClick={() => openTestingWorkspace({ tab: 'incoming' })}
