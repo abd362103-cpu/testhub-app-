@@ -525,4 +525,22 @@ describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Con
     expect(migration).toContain('commitment_bonus_stars = 5');
   });
 
+
+  it('19. Keeps commitment rewards and missed-day settlement consistent with the 24-hour schedule', () => {
+    const settlementMigration = readProjectFile(
+      'supabase/migrations/20261210213000_align_missed_day_settlement_with_24h_cadence.sql'
+    );
+    const auditMigration = readProjectFile(
+      'supabase/migrations/20261210211500_describe_two_part_install_reward.sql'
+    );
+    const modal = readProjectFile('src/components/modals/AppTestingWorkspaceModal.tsx');
+
+    expect(settlementMigration).toContain("testing_started_at + interval ''24 hours''");
+    expect(auditMigration).toContain('نجمة للتنزيل ونجمة للاختبار');
+    expect(auditMigration).toContain('التثبيت والاختبار الأول (نجمتان)');
+    expect(modal).toContain('canSubmitDailyProof');
+    expect(modal).toContain('مرور 24 ساعة كاملة');
+    expect(modal).toContain('نجمتين معاً');
+  });
+
 });
