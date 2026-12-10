@@ -68,6 +68,8 @@ function getStatusBadgeInfo(card: TestCard): {
 export const TestCardGrid: React.FC = () => {
   const {
     currentUser,
+    isAdmin,
+    hasStaffPermission,
     users,
     cards,
     myTasks,
@@ -77,6 +79,7 @@ export const TestCardGrid: React.FC = () => {
     startTestingApp,
     openTestingWorkspace,
     deleteTestCard,
+    setCardHidden,
     getUserTrustProfile,
     setIsViolationsModalOpen,
     addToast,
@@ -575,6 +578,16 @@ export const TestCardGrid: React.FC = () => {
 
                 {/* Card Bottom CTA */}
                 <div className="mt-auto pt-2 border-t border-slate-800/80 flex items-center gap-2">
+                  {(isAdmin || hasStaffPermission('manage_cards')) && (
+                    <button
+                      type="button"
+                      onClick={() => void setCardHidden(card.id, !card.isHidden)}
+                      className={`shrink-0 rounded-xl border px-3 py-2 text-[11px] font-black transition-colors ${card.isHidden ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20' : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'}`}
+                      title={card.isHidden ? 'إظهار البطاقة للمستخدمين' : 'إخفاء البطاقة عن المستخدمين'}
+                    >
+                      {card.isHidden ? 'إظهار' : 'إخفاء'}
+                    </button>
+                  )}
                   {isMine ? (
                     <>
                       <button
