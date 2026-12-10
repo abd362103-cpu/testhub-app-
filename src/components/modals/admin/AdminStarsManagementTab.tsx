@@ -28,6 +28,12 @@ import {
 import { DEFAULT_STAR_SYSTEM_SETTINGS } from '../../../services/supabaseDataService';
 import { PrivateProofScreenshotPreview } from '../AppTestingWorkspaceModal';
 
+const FIXED_STAR_SETTING_KEYS: string[] = [
+  'publishRewardStars',
+  'downloadProofRewardStars',
+  'dailyProofRewardStars',
+];
+
 type StarAdminSubTab = 'settings' | 'wallets' | 'proofs' | 'deleted_and_logs';
 
 const AdminStarsManagementTab: React.FC = () => {
@@ -333,7 +339,7 @@ const AdminStarsManagementTab: React.FC = () => {
                   type="number"
                   min={field.key === 'testingDurationDays' || field.key === 'graceDaysBeforeCardDelete' || field.key === 'maxViolationsBeforeFreeze' ? 1 : 0}
                   value={settingsDraft[field.key]}
-                  disabled={['publishRewardStars', 'downloadProofRewardStars', 'dailyProofRewardStars'].includes(field.key)}
+                  disabled={FIXED_STAR_SETTING_KEYS.includes(field.key)}
                   onChange={(e) => updateNumberField(field.key, e.target.value)}
                   className={`w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-black text-amber-300 tabular-nums outline-none focus:border-amber-500 ${['publishRewardStars', 'downloadProofRewardStars', 'dailyProofRewardStars'].includes(field.key) ? 'opacity-70 cursor-not-allowed' : ''}`}
                 />
