@@ -509,4 +509,20 @@ describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Con
     expect(cleanupMigration).not.toContain('DELETE FROM public.star_transactions WHERE card_id = v_card.id');
     expect(cleanupMigration).not.toContain('DELETE FROM public.star_transfers WHERE card_id = v_card.id');
   });
+  
+  it('18. Pays two stars for the accepted installation proof and enforces a strict 24-hour daily interval', () => {
+    const migration = readProjectFile(
+      'supabase/migrations/20261210210000_two_star_install_and_24h_daily_proof.sql'
+    );
+    expect(migration).toContain('v_dl_reward := 2');
+    expect(migration).toContain('v_required_escrow := 2');
+    expect(migration).toContain('ELSE 2 END');
+    expect(migration).toContain("max(submitted_at) INTO v_last_accepted_at");
+    expect(migration).toContain("interval ''24 hours''");
+    expect(migration).toContain("status = ''pending''");
+    expect(migration).toContain('v_task.days_completed + 1');
+    expect(migration).toContain('download_proof_reward_stars = 2');
+    expect(migration).toContain('commitment_bonus_stars = 5');
+  });
+
 });
