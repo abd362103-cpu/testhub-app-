@@ -367,7 +367,7 @@ interface AppContextType {
   togglePinCard: (cardId: string) => Promise<void>;
   toggleSuspendCard: (cardId: string) => Promise<void>;
   setCardHidden: (cardId: string, isHidden: boolean) => Promise<void>;
-  setCardFrame: (cardId: string, frameStyle: string, frameScope: string) => Promise<void>;
+  setCardFrame: (cardId: string, frameStyle: string, frameScope: string, frameColor: string, frameThickness: number) => Promise<void>;
   updateUserAccountStatus: (
     userId: string,
     updates: { isAdmin?: boolean; isBanned?: boolean; isRestricted?: boolean }
@@ -2456,15 +2456,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const setCardFrame = async (cardId: string, frameStyle: string, frameScope: string) => {
+  const setCardFrame = async (cardId: string, frameStyle: string, frameScope: string, frameColor: string, frameThickness: number) => {
     if (!isAdmin && !hasStaffPermission('manage_cards')) {
       addToast('صلاحية غير متاحة', 'تغيير إطارات البطاقات متاح للإدارة فقط.', 'warning');
       return;
     }
     try {
-      await supabaseData.setCardFrame(cardId, frameStyle, frameScope);
+      await supabaseData.setCardFrame(cardId, frameStyle, frameScope, frameColor, frameThickness);
       setCards((prev) => prev.map((item) => item.id === cardId
-        ? { ...item, frameStyle: frameStyle as TestCard['frameStyle'], frameScope: frameScope as TestCard['frameScope'] }
+        ? { ...item, frameStyle: frameStyle as TestCard['frameStyle'], frameScope: frameScope as TestCard['frameScope'], frameColor, frameThickness }
         : item));
       addToast('تم تحديث إطار البطاقة', 'تم تطبيق الإطار وحفظه لجميع المستخدمين.', 'success');
     } catch (err) {
