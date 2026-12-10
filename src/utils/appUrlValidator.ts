@@ -218,6 +218,24 @@ export function validateGoogleGroupUrl(raw: string): AppUrlValidationResult {
     }
   }
 
+  // Google sometimes copies account-scoped links (/u/0/g or /u/1/g).
+  // These can fail when opened by another tester/account, so canonicalize them
+  // to the public group URL before saving or opening.
+  const accountScopedMatch = pathname.match(/^\\/u\\/\\d+\\/g\\/([^/]+)(?:\\/(about|members))?$/);
+  if (accountScopedMatch) {
+    const slug = accountScopedMatch[1];
+    const suffix = accountScopedMatch[2];
+    if (
+      GOOGLE_GROUP_SLUG_REGEX.test(slug) &&
+      slug !== '.' &&
+      slug !== '..' &&
+      !slug.includes('..')
+    ) {
+      const normalizedUrl = `https://groups.google.com/g/${slug}${suffix ? `/${suffix}` : ''}`;
+      return { valid: true, normalizedUrl };
+    }
+  }
+
   // Accept any other safe path/query/hash on https://groups.google.com
   const normalizedUrl =
     !pathname && !check.parsed.search && !check.parsed.hash
