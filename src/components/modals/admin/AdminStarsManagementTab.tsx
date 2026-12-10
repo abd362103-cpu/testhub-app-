@@ -287,7 +287,7 @@ const AdminStarsManagementTab: React.FC = () => {
             {[
               {
                 key: 'publishRewardStars' as const,
-                label: 'مكافأة نشر التطبيق الجديد ⭐',
+                label: 'رصيد تمويل البطاقة عند النشر ⭐',
               },
               {
                 key: 'downloadProofRewardStars' as const,
