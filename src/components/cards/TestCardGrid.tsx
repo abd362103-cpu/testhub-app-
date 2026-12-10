@@ -18,6 +18,7 @@ import {
   ClipboardCheck,
   Loader2,
   EyeOff,
+  X,
 } from 'lucide-react';
 import { AppImage } from '../common/AppImage';
 import { UserBadgesInline } from '../common/UserBadgesInline';
@@ -86,6 +87,7 @@ export const TestCardGrid: React.FC = () => {
   const [startingCardId, setStartingCardId] = useState<string | null>(null);
   const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
   const [deletingCardId, setDeletingCardId] = useState<string | null>(null);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
 
   const usersById = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
   const myTaskByCardId = useMemo(
@@ -309,7 +311,7 @@ export const TestCardGrid: React.FC = () => {
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 gap-2.5 sm:gap-3">
           {visibleCards.map((card) => {
             const isMine = Boolean(currentUser && card.ownerId === currentUser.id);
             const myTask = myTaskByCardId.get(card.id);
@@ -323,8 +325,88 @@ export const TestCardGrid: React.FC = () => {
             const isStarting = startingCardId === card.id;
 
             return (
-              <div
-                key={card.id}
+              <React.Fragment key={card.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCardId(card.id)}
+                  aria-label={`عرض تفاصيل تطبيق ${card.appName}`}
+                  className={`group relative min-w-0 rounded-2xl border p-2.5 flex flex-col items-center gap-2 text-center transition-all duration-200 hover:-translate-y-0.5 hover:border-purple-400/70 hover:bg-slate-800/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
+                    isDarkened
+                      ? 'opacity-65 grayscale-[35%] border-amber-500/40 bg-slate-900/60'
+                      : card.isPinned
+                        ? 'border-indigo-500/60 bg-gradient-to-b from-slate-900 to-indigo-950/40 shadow-lg'
+                        : 'border-slate-800 bg-slate-900 shadow-md'
+                  }`}
+                >
+                  {card.isPinned && (
+                    <span className="absolute top-1.5 left-1.5 text-indigo-300" title="بطاقة مثبتة">
+                      <Pin className="w-3 h-3" />
+                    </span>
+                  )}
+                  {isMine && (
+                    <span className="absolute top-1.5 right-1.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[8px] font-black text-emerald-300">
+                      تطبيقي
+                    </span>
+                  )}
+                  <AppImage
+                    src={card.appIcon}
+                    alt={card.appName}
+                    appId={card.id}
+                    imageSource="card_grid"
+                    fallbackType="app"
+                    enableLightbox={false}
+                    containerClassName="w-14 h-14 rounded-2xl shrink-0 bg-slate-950 border border-slate-700 p-1 mt-1"
+                    className="w-full h-full object-contain rounded-xl"
+                  />
+                  <span className="w-full truncate text-[11px] font-black text-white">
+                    {card.appName}
+                  </span>
+                  <span className={`max-w-full truncate rounded-full border px-2 py-0.5 text-[9px] font-bold ${statusInfo.className}`}>
+                    {statusInfo.label}
+                  </span>
+                  <span className="text-[9px] text-slate-500 group-hover:text-purple-300">
+                    اضغط للتفاصيل
+                  </span>
+                </button>
+
+                {selectedCardId === card.id && (
+                  <div
+                    className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-4 backdrop-blur-sm"
+                    role="presentation"
+                    onClick={() => setSelectedCardId(null)}
+                  >
+                    <div
+                      role="dialog"
+                      aria-modal="true"
+                      aria-label={`تفاصيل تطبيق ${card.appName}`}
+                      className="relative w-full max-w-2xl max-h-[94dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-slate-700 bg-slate-950 p-3 sm:p-5 shadow-2xl"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <div className="sticky top-0 z-10 -mx-1 -mt-1 mb-3 flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/95 px-1 pb-3 pt-1 backdrop-blur">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <AppImage
+                            src={card.appIcon}
+                            alt={card.appName}
+                            appId={card.id}
+                            imageSource="card_grid"
+                            fallbackType="app"
+                            enableLightbox={false}
+                            containerClassName="h-9 w-9 shrink-0 rounded-xl border border-slate-700 bg-slate-900 p-1"
+                            className="h-full w-full rounded-lg object-contain"
+                          />
+                          <span className="truncate text-sm font-black text-white">{card.appName}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCardId(null)}
+                          aria-label="إغلاق التفاصيل"
+                          className="shrink-0 rounded-xl border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800 hover:text-white"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <div className="mx-auto w-full max-w-xl">
+                                      <div
                 className={`rounded-3xl border p-5 flex flex-col gap-4 transition-all duration-200 ${
                   isDarkened
                     ? 'opacity-65 grayscale-[40%] border-amber-500/40 bg-slate-900/60'
@@ -582,6 +664,11 @@ export const TestCardGrid: React.FC = () => {
                   )}
                 </div>
               </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </React.Fragment>
             );
           })}
         </div>
