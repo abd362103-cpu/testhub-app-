@@ -480,7 +480,7 @@ describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Con
     );
 
     expect(signupAndCardMigration).toContain("VALUES(NEW.id,'signup_bonus',5,0");
-    expect(signupAndCardMigration).toContain("v_bonus := 5");
+    expect(signupAndCardMigration).toContain("v_bonus integer := 5");
     expect(signupAndCardMigration).toContain("'card_publish_fund_'||v_card.id");
 
     expect(fixedValuesMigration).toContain('publish_reward_stars = 5');
