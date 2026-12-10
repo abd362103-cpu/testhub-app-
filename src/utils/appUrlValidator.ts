@@ -221,7 +221,7 @@ export function validateGoogleGroupUrl(raw: string): AppUrlValidationResult {
   // Google sometimes copies account-scoped links (/u/0/g or /u/1/g).
   // These can fail when opened by another tester/account, so canonicalize them
   // to the public group URL before saving or opening.
-  const accountScopedMatch = pathname.match(/^\\/u\\/\\d+\\/g\\/([^/]+)(?:\\/(about|members))?$/);
+  const accountScopedMatch = pathname.match(/^\/u\/\d+\/g\/([^/]+)(?:\/(about|members))?$/);
   if (accountScopedMatch) {
     const slug = accountScopedMatch[1];
     const suffix = accountScopedMatch[2];
