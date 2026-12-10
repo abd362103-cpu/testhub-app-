@@ -389,10 +389,13 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     // Workspace modal resolves card URL fallbacks and restricts href to http/https
     expect(modal).toContain('function toSafeExternalUrl(');
     expect(modal).toContain("parsed.protocol === 'https:' || parsed.protocol === 'http:'");
-    expect(modal).toContain('const resolvedGroupUrl = toSafeExternalUrl(selectedTask?.groupUrl || selectedTaskCard?.groupUrl);');
+    expect(modal).toContain('function openExternalUrl(');
+    expect(modal).toContain("window.open(safeUrl, '_blank')");
+    expect(modal).toContain('window.location.assign(safeUrl)');
+    expect(modal).toContain('const groupUrlValidation = validateGoogleGroupUrl(rawGroupUrl);');
+    expect(modal).toContain('const resolvedGroupUrl = groupUrlValidation.valid');
     expect(modal).toContain('const resolvedWebOptInUrl = toSafeExternalUrl(');
     expect(modal).toContain('const resolvedDownloadUrl = toSafeExternalUrl(');
-    expect(modal).not.toContain('window.open');
 
     // Service maps both opt_in_url and play_store_url aliases
     expect(svc).toContain('webOptInUrl: raw.web_opt_in_url || raw.opt_in_url || undefined');
