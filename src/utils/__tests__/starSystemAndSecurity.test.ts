@@ -662,8 +662,12 @@ describe('Individual Star System & Security Suite', () => {
       path.resolve(process.cwd(), 'supabase/migrations/20261210201500_preserve_star_audit_and_normalize_rewards.sql'),
       'utf8'
     );
-    expect(migration).toContain('ALTER COLUMN reward_stars_snapshot SET DEFAULT 16');
-    expect(migration).toContain('ALTER COLUMN download_reward_snapshot SET DEFAULT 2');
+    const rewardMigration = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/20261210210000_two_star_install_and_24h_daily_proof.sql'),
+      'utf8'
+    );
+    expect(rewardMigration).toContain('ALTER COLUMN reward_stars_snapshot SET DEFAULT 16');
+    expect(rewardMigration).toContain('ALTER COLUMN download_reward_snapshot SET DEFAULT 2');
     expect(migration).toContain('UPDATE public.cards');
     expect(migration).toContain('UPDATE public.user_violations SET card_id = NULL WHERE card_id = v_card.id');
     expect(migration).toContain('forfeited_stars=forfeited_stars+available_stars+reserved_stars');
