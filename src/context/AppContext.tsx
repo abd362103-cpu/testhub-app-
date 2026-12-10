@@ -519,35 +519,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [soundEnabled]
   );
 
-  const openCreateTestModal = () => {
-    const activeAuthUid = getCurrentAuthUid();
-    if (
-      !currentUser ||
-      !currentUser.isEmailVerified ||
-      !activeAuthUid ||
-      syncedAuthUidRef.current !== activeAuthUid ||
-      syncedUserUidRef.current !== currentUser.id
-    ) {
-      if (
-        currentUser &&
-        (!activeAuthUid ||
-          syncedAuthUidRef.current !== activeAuthUid ||
-          syncedUserUidRef.current !== currentUser.id)
-      ) {
-        addToast(
-          'مطلوب إتمام التحقق من الهوية',
-          'يرجى انتظار اكتمال مزامنة الحساب مع قاعدة البيانات أو إعادة تسجيل الدخول قبل نشر التطبيق.',
-          'warning'
-        );
-      }
+  const openCreateTestModal = async () => {
+    // Resolve the persisted Supabase session at click time. The React profile and
+    // the auth listener can briefly be out of sync after an OAuth redirect.
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError) {
+      addToast(
+        'تعذر التحقق من جلسة الحساب',
+        'تعذر قراءة جلسة Supabase حالياً. تحقق من الاتصال ثم أعد المحاولة.',
+        'warning'
+      );
+      return;
+    }
+
+    const session = sessionData.session;
+    const authUser = session?.user ?? null;
+    setActiveSupabaseAuthSession(session);
+
+    if (!authUser || !isSupabaseUserEmailVerified(authUser)) {
+      setAuthStep('login');
       setIsAuthModalOpen(true);
       return;
     }
-    if (currentUser.isBanned) {
+
+    let verifiedUser = currentUserRef.current;
+    const needsProfileSync =
+      !verifiedUser ||
+      verifiedUser.id !== authUser.id ||
+      !verifiedUser.isEmailVerified ||
+      syncedAuthUidRef.current !== authUser.id ||
+      syncedUserUidRef.current !== verifiedUser.id;
+
+    if (needsProfileSync) {
+      try {
+        const syncedUser = await supabaseAuthService.syncVerifiedUser(authUser, DEFAULT_AVATAR);
+        if (syncedUser.isBanned) {
+          addToast('حساب محظور', 'تم حظر هذا الحساب من قِبل الإدارة.', 'error');
+          return;
+        }
+
+        const authSync = await syncSupabaseRealtimeAuth({ expectedUid: authUser.id });
+        if (!authSync.authenticated) {
+          addToast(
+            'تعذر تأكيد جلسة الحساب',
+            'الجلسة موجودة لكن لم يكتمل تأكيد اتصالها بخدمات Supabase. أعد المحاولة بعد لحظات.',
+            'warning'
+          );
+          return;
+        }
+
+        syncedAuthUidRef.current = authUser.id;
+        syncedUserUidRef.current = syncedUser.id;
+        clearUserPreviewCache(syncedUser.id);
+        setCurrentUser(syncedUser);
+        verifiedUser = syncedUser;
+        void refreshIndividualTestingStateRef.current?.();
+      } catch (err: unknown) {
+        const message = mapAuthErrorMessage(
+          err,
+          'تعذر مزامنة ملف حسابك مع قاعدة البيانات. لم يتم فتح نافذة تسجيل الدخول لأن جلسة الحساب ما زالت موجودة.'
+        );
+        setAuthFeedback({ type: 'warning', message });
+        addToast('تعذر إكمال مزامنة الحساب', message, 'warning');
+        return;
+      }
+    }
+
+    if (!verifiedUser || verifiedUser.id !== authUser.id || !verifiedUser.isEmailVerified) {
+      addToast(
+        'الحساب قيد المزامنة',
+        'لم تكتمل مزامنة ملف الحساب بعد. انتظر لحظات ثم أعد الضغط على نشر التطبيق.',
+        'warning'
+      );
+      return;
+    }
+    if (verifiedUser.isBanned) {
       addToast('حساب محظور', 'تم حظر حسابك من قِبل الإدارة.', 'error');
       return;
     }
-    if (currentUser.isRestricted) {
+    if (verifiedUser.isRestricted) {
       addToast(
         'حساب مقيد',
         'حسابك مقيد حالياً من قِبل الإدارة ولا يمكنك نشر تطبيقات جديدة.',
