@@ -321,8 +321,8 @@ export interface IndividualTestTask {
   dailyRewardStars: number;
   reservedStarsTotal: number;
   reservedStarsRemaining: number;
-  cardReservedStarsRemaining: number;
-  walletReservedStarsRemaining: number;
+  cardReservedStarsRemaining?: number;
+  walletReservedStarsRemaining?: number;
   totalRewardPaid: number;
   daysCompleted: number;
   targetDays: number;
