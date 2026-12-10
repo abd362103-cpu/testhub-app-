@@ -15,3 +15,13 @@ The production migration ledger returned by Supabase does **not** match the full
 - Never reintroduce Firebase UID mapping tables or third-party Firebase JWT assumptions into the native Auth path.
 
 The old bulk SQL deployment workflow was replaced with an Edge-Function-only workflow to prevent accidental production migration replay.
+
+## Forward migration: 2026-12-10 star audit and reward snapshot correction
+
+The forward-only migration `20261210201500_preserve_star_audit_and_normalize_rewards.sql` is applied to the connected production project.
+
+- Card snapshot defaults are fixed at 15 total potential proof stars (1 installation proof + 14 daily proofs), with each proof snapshot set to 1.
+- Existing card snapshot values are normalized; wallet balances and historical star totals are not rewritten.
+- Deleting a card still closes and forfeits its card-scoped balance, but now preserves general-wallet `star_transactions` and `star_transfers` rows. Their card/task/proof references are set to NULL by the existing foreign keys.
+- User violation history is retained with `card_id = NULL` when the card is deleted.
+- The Bun lockfile was removed because it was stale (it still listed Firebase dependencies). `package-lock.json` is the canonical lockfile used by the repository's `npm ci` workflow.
