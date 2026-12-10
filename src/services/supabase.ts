@@ -456,7 +456,7 @@ export const CREATE_CARD_STAGE_LABELS: Record<CreateCardStage, string> = {
   image_processing: 'تجهيز الصورة',
   image_upload: 'رفع الصورة إلى Supabase Storage',
   card_publish: 'نشر البطاقة عبر الخادم',
-  wallet_bonus: 'إضافة مكافأة النجوم للمحفظة',
+  wallet_bonus: 'تمويل رصيد البطاقة المخصص',
   completed: 'اكتمال النشر',
 };
 
