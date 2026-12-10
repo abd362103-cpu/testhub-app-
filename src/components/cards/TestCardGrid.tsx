@@ -452,7 +452,7 @@ export const TestCardGrid: React.FC = () => {
                   </div>
                 )}
 
-                {/* Insufficient Balance Grace Warning */
+                {/* Insufficient Balance Grace Warning */}
                 {isInsufficient && (
                   <div className="rounded-2xl border border-amber-500/40 bg-amber-950/40 p-3 text-[11px] text-amber-200 leading-relaxed">
                     <p className="font-black text-amber-300 mb-0.5">
