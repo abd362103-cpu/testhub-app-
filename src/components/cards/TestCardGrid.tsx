@@ -631,6 +631,22 @@ export const TestCardGrid: React.FC = () => {
                       {card.isHidden ? 'إظهار' : 'إخفاء'}
                     </button>
                   )}
+                  {!isMine && (isAdmin || hasStaffPermission('manage_cards')) && (
+                    confirmDeleteCardId === card.id ? (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button type="button" disabled={deletingCardId === card.id} onClick={() => void handleDeleteOwnCard(card.id)} className="rounded-xl bg-rose-600 px-2.5 py-2 text-[11px] font-black text-white disabled:opacity-50">
+                          {deletingCardId === card.id ? '...' : 'تأكيد الحذف'}
+                        </button>
+                        <button type="button" onClick={() => setConfirmDeleteCardId(null)} className="rounded-xl bg-slate-800 px-2 py-2 text-[11px] font-bold text-slate-300">
+                          إلغاء
+                        </button>
+                      </div>
+                    ) : (
+                      <button type="button" onClick={() => setConfirmDeleteCardId(card.id)} className="shrink-0 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[11px] font-black text-rose-300 hover:bg-rose-500/20" title="حذف البطاقة نهائياً">
+                        حذف
+                      </button>
+                    )
+                  )}
                   {isMine ? (
                     <>
                       <button
