@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect } from 'vitest';
@@ -633,5 +635,39 @@ describe('Individual Star System & Security Suite', () => {
     });
     expect(violation.penaltyStarsDeducted).toBe(2);
     expect(violation.violationType).toBe('missed_day');
+  });
+
+  it('keeps the fixed 15-star card snapshot and protects the financial audit history on deletion', () => {
+    const card = mapCardRow({
+      id: 'card_snapshot_15',
+      owner_id: 'owner_1',
+      owner_name: 'Developer',
+      app_name: 'Fixed reward card',
+      app_icon_url: 'https://cdn.example.com/app.webp',
+      group_url: 'https://groups.google.com/g/testers',
+      opt_in_url: 'https://play.google.com/apps/testing/com.example.test',
+      play_store_url: 'https://play.google.com/store/apps/details?id=com.example.test',
+      reward_stars_snapshot: 15,
+      download_reward_snapshot: 1,
+      daily_reward_snapshot: 1,
+      max_daily_days: 14,
+    });
+
+    expect(card.rewardStarsSnapshot).toBe(15);
+    expect(card.downloadRewardSnapshot).toBe(1);
+    expect(card.dailyRewardSnapshot).toBe(1);
+    expect(card.maxDailyDays).toBe(14);
+
+    const migration = fs.readFileSync(
+      path.resolve(process.cwd(), 'supabase/migrations/20261210201500_preserve_star_audit_and_normalize_rewards.sql'),
+      'utf8'
+    );
+    expect(migration).toContain('ALTER COLUMN reward_stars_snapshot SET DEFAULT 15');
+    expect(migration).toContain('ALTER COLUMN download_reward_snapshot SET DEFAULT 1');
+    expect(migration).toContain('UPDATE public.cards');
+    expect(migration).toContain('UPDATE public.user_violations SET card_id = NULL WHERE card_id = v_card.id');
+    expect(migration).toContain('forfeited_stars=forfeited_stars+available_stars+reserved_stars');
+    expect(migration).not.toContain('DELETE FROM public.star_transactions WHERE card_id = v_card.id');
+    expect(migration).not.toContain('DELETE FROM public.star_transfers WHERE card_id = v_card.id');
   });
 });
