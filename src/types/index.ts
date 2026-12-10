@@ -175,8 +175,10 @@ export interface TestCard {
   isPinned?: boolean;
   isSuspended?: boolean;
   isHidden?: boolean;
-  frameStyle?: 'none' | 'gold' | 'royal' | 'neon' | 'emerald' | 'ruby';
+  frameStyle?: 'none' | 'gold' | 'royal' | 'neon' | 'emerald' | 'ruby' | 'double';
   frameScope?: 'compact' | 'details' | 'both';
+  frameColor?: string;
+  frameThickness?: number;
   createdAt: string;
 }
 
