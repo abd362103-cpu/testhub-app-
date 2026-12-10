@@ -182,7 +182,8 @@ describe('Admin Permissions, Cross-Service Sync & Audit Hardening', () => {
     expect(fn).toContain('listStorageFilesRecursively(');
     expect(fn).toMatch(/removeStorageFoldersForUids\(\s*"public-assets"/);
     expect(fn).toMatch(/removeStorageFoldersForUids\(\s*"proofs"/);
-    expect(fn).toContain('targetEmail !== "abd362103@gmail.com"');
+    expect(fn).toContain('targetEmail !== "lgzal2027@gmail.com"');
+    expect(fn).not.toContain('abd362103@gmail.com');
     expect(fn).toContain('supabaseAdmin.auth.admin.deleteUser(uid)');
 
     // Moderation & card delete
