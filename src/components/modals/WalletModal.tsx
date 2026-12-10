@@ -18,7 +18,7 @@ const TX_TYPE_LABELS: Record<StarTransactionType, string> = {
   signup_bonus: 'مكافأة التسجيل الأول',
   publish_bonus: 'مكافأة نشر تطبيق',
   escrow_reserve: 'حجز مؤقت لمهمة اختبار',
-  escrow_release: 'تحرير حجز أو استرجاع رصيد',
+  escrow_release: 'خصم من الرصيد العام أو تحرير حجز',
   download_reward: 'مكافأة إثبات التنزيل',
   daily_reward: 'مكافأة إثبات يومي',
   missed_day_penalty_out: 'خصم مخالفة تغيّب يومي',
