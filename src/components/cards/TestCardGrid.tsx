@@ -65,19 +65,18 @@ function getStatusBadgeInfo(card: TestCard): {
   }
 }
 
-const CARD_FRAME_CLASSES: Record<string, string> = {
-  none: '',
-  gold: 'border-2 border-amber-400 shadow-[0_0_0_2px_rgba(245,158,11,0.18),0_0_18px_rgba(245,158,11,0.18)]',
-  royal: 'border-2 border-violet-400 shadow-[0_0_0_2px_rgba(167,139,250,0.2),0_0_18px_rgba(139,92,246,0.2)]',
-  neon: 'border-2 border-cyan-300 shadow-[0_0_0_2px_rgba(34,211,238,0.2),0_0_18px_rgba(34,211,238,0.24)]',
-  emerald: 'border-2 border-emerald-400 shadow-[0_0_0_2px_rgba(52,211,153,0.18),0_0_18px_rgba(16,185,129,0.2)]',
-  ruby: 'border-2 border-rose-400 shadow-[0_0_0_2px_rgba(251,113,133,0.18),0_0_18px_rgba(244,63,94,0.2)]',
+const CARD_FRAME_COLORS: Record<string, string> = {
+  gold: '#fbbf24', royal: '#a78bfa', neon: '#67e8f9', emerald: '#34d399', ruby: '#fb7185', double: '#fbbf24',
 };
 
-function getCardFrameClass(card: TestCard, target: 'compact' | 'details'): string {
+function getCardFrameStyle(card: TestCard, target: 'compact' | 'details'): React.CSSProperties {
   const scope = card.frameScope || 'both';
   const applies = scope === 'both' || scope === target;
-  return applies ? (CARD_FRAME_CLASSES[card.frameStyle || 'none'] || '') : '';
+  const frame = card.frameStyle || 'none';
+  if (!applies || frame === 'none') return {};
+  const color = /^#[0-9a-fA-F]{6}$/.test(card.frameColor || '') ? card.frameColor! : (CARD_FRAME_COLORS[frame] || '#fbbf24');
+  const thickness = Math.min(8, Math.max(1, Number(card.frameThickness || 2)));
+  return { borderColor: color, borderWidth: `${thickness}px`, borderStyle: frame === 'double' ? 'double' : 'solid', boxShadow: `0 0 0 1px ${color}55, 0 0 16px ${color}44` };
 }
 
 export const TestCardGrid: React.FC = () => {
@@ -373,7 +372,8 @@ export const TestCardGrid: React.FC = () => {
                   type="button"
                   onClick={() => setSelectedCardId(card.id)}
                   aria-label={`عرض تفاصيل تطبيق ${card.appName}`}
-                  className={`group relative min-w-0 rounded-2xl border p-2.5 flex flex-col items-center gap-2 text-center transition-all duration-200 hover:-translate-y-0.5 hover:border-purple-400/70 hover:bg-slate-800/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${getCardFrameClass(card, 'compact')} ${
+                  style={getCardFrameStyle(card, 'compact')}
+                  className={`group relative min-w-0 rounded-2xl border p-2.5 flex flex-col items-center gap-2 text-center transition-all duration-200 hover:-translate-y-0.5 hover:border-purple-400/70 hover:bg-slate-800/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 ${
                     isDarkened
                       ? 'opacity-65 grayscale-[35%] border-amber-500/40 bg-slate-900/60'
                       : card.isPinned
@@ -449,42 +449,33 @@ export const TestCardGrid: React.FC = () => {
                         </button>
                       </div>
                       {(isAdmin || hasStaffPermission('manage_cards')) && (
-                        <div className="mx-auto mb-3 grid w-full max-w-xl grid-cols-1 gap-2 rounded-2xl border border-amber-500/30 bg-slate-900 p-3 sm:grid-cols-2">
+                        <div className="mx-auto mb-3 grid w-full max-w-xl grid-cols-1 gap-3 rounded-2xl border border-amber-500/30 bg-slate-900 p-3 sm:grid-cols-2">
                           <label className="flex flex-col gap-1 text-[11px] font-bold text-slate-300">
-                            إطار البطاقة
-                            <select
-                              value={card.frameStyle || 'none'}
-                              onChange={(event) => void setCardFrame(card.id, event.target.value, card.frameScope || 'both')}
-                              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
-                            >
-                              <option value="none">بدون إطار</option>
-                              <option value="gold">ذهبي ملكي</option>
-                              <option value="royal">بنفسجي ملكي</option>
-                              <option value="neon">نيون سماوي</option>
-                              <option value="emerald">زمردي</option>
-                              <option value="ruby">ياقوتي</option>
+                            نمط الإطار
+                            <select value={card.frameStyle || 'none'} onChange={(event) => void setCardFrame(card.id, event.target.value, card.frameScope || 'both', card.frameColor || '#fbbf24', card.frameThickness || 2)} className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-400">
+                              <option value="none">بدون إطار</option><option value="gold">ذهبي ملكي</option><option value="royal">بنفسجي ملكي</option><option value="neon">نيون سماوي</option><option value="emerald">زمردي</option><option value="ruby">ياقوتي</option><option value="double">إطار مزدوج</option>
                             </select>
                           </label>
                           <label className="flex flex-col gap-1 text-[11px] font-bold text-slate-300">
                             مكان ظهور الإطار
-                            <select
-                              value={card.frameScope || 'both'}
-                              onChange={(event) => void setCardFrame(card.id, card.frameStyle || 'none', event.target.value)}
-                              className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
-                            >
-                              <option value="compact">البطاقة المصغرة فقط</option>
-                              <option value="details">بعد فتح التفاصيل فقط</option>
-                              <option value="both">في الموضعين معاً</option>
+                            <select value={card.frameScope || 'both'} onChange={(event) => void setCardFrame(card.id, card.frameStyle || 'none', event.target.value, card.frameColor || '#fbbf24', card.frameThickness || 2)} className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-amber-400">
+                              <option value="compact">البطاقة المصغرة فقط</option><option value="details">بعد فتح التفاصيل فقط</option><option value="both">في الموضعين معاً</option>
                             </select>
                           </label>
-                          <p className="text-[10px] leading-relaxed text-slate-500 sm:col-span-2">
-                            يتغير إطار هذه البطاقة لجميع المستخدمين، ويمكنك إزالته باختيار «بدون إطار».
-                          </p>
+                          <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-[11px] font-bold text-slate-300">
+                            لون الإطار <input type="color" value={card.frameColor || '#fbbf24'} onChange={(event) => void setCardFrame(card.id, card.frameStyle || 'none', card.frameScope || 'both', event.target.value, card.frameThickness || 2)} className="h-8 w-12 cursor-pointer rounded bg-transparent" />
+                          </label>
+                          <label className="flex flex-col gap-2 text-[11px] font-bold text-slate-300">
+                            سماكة الإطار: {card.frameThickness || 2}px
+                            <input type="range" min="1" max="8" step="1" value={card.frameThickness || 2} onChange={(event) => void setCardFrame(card.id, card.frameStyle || 'none', card.frameScope || 'both', card.frameColor || '#fbbf24', Number(event.target.value))} className="w-full accent-amber-400" />
+                          </label>
+                          <p className="text-[10px] leading-relaxed text-slate-500 sm:col-span-2">تُحفظ التعديلات وتظهر لجميع المستخدمين. يمكنك اختيار إطار مزدوج وتحديد لونه وسماكته من 1 إلى 8 بكسل.</p>
                         </div>
                       )}
                       <div className="mx-auto w-full max-w-xl">
                                       <div
-                className={`rounded-3xl border p-5 flex flex-col gap-4 transition-all duration-200 ${getCardFrameClass(card, 'details')} ${
+                style={getCardFrameStyle(card, 'details')}
+                className={`rounded-3xl border p-5 flex flex-col gap-4 transition-all duration-200 ${
                   isDarkened
                     ? 'opacity-65 grayscale-[40%] border-amber-500/40 bg-slate-900/60'
                     : card.isPinned
