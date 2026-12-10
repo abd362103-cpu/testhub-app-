@@ -464,4 +464,49 @@ describe('TestHub Pure Individual Star System — 16+ End-to-End Scenarios & Con
     expect(workflow).not.toContain('20261208000032_testhub_identity_storage_rls_and_star_sweep.sql');
     expect(workflow).not.toContain('psql -f');
   });
+
+  it('17. Verifies incremental card-first proof payments, fixed rewards, and rollback on insufficient funds', () => {
+    const signupAndCardMigration = readProjectFile(
+      'supabase/migrations/20261210190000_card_scoped_star_economy.sql'
+    );
+    const fixedValuesMigration = readProjectFile(
+      'supabase/migrations/20261210193000_lock_star_reward_values.sql'
+    );
+    const incrementalMigration = readProjectFile(
+      'supabase/migrations/20261210195000_incremental_proof_star_payments.sql'
+    );
+    const cleanupMigration = readProjectFile(
+      'supabase/migrations/20261210201500_preserve_star_audit_and_normalize_rewards.sql'
+    );
+
+    expect(signupAndCardMigration).toContain("VALUES(NEW.id,'signup_bonus',5,0");
+    expect(signupAndCardMigration).toContain("v_bonus := 5");
+    expect(signupAndCardMigration).toContain("'card_publish_fund_'||v_card.id");
+
+    expect(fixedValuesMigration).toContain('publish_reward_stars = 5');
+    expect(fixedValuesMigration).toContain('download_proof_reward_stars = 1');
+    expect(fixedValuesMigration).toContain('daily_proof_reward_stars = 1');
+
+    expect(incrementalMigration).toContain('v_required_escrow := 1');
+    expect(incrementalMigration).toContain('v_card_extra:=LEAST');
+    expect(incrementalMigration).toContain('v_wallet_extra:=LEAST');
+    expect(incrementalMigration).toContain('Insufficient owner stars to pay this proof');
+    expect(incrementalMigration).toContain("'card_proof_reward_'||v_proof.id::text");
+    expect(incrementalMigration).toContain("'proof_escrow_out_' || v_proof.id::text");
+
+    const reviewStart = incrementalMigration.indexOf(
+      'CREATE OR REPLACE FUNCTION public.review_individual_proof_atomic'
+    );
+    const reviewEnd = incrementalMigration.indexOf(
+      'CREATE OR REPLACE FUNCTION public.refresh_owner_cards_balance_status',
+      reviewStart
+    );
+    const review = incrementalMigration.slice(reviewStart, reviewEnd);
+    expect(review.indexOf('RAISE EXCEPTION \'Insufficient owner stars')).toBeGreaterThan(0);
+    expect(review).toContain("WHERE id = v_proof.id");
+    expect(review).toContain('ON CONFLICT (idempotency_key) DO NOTHING');
+
+    expect(cleanupMigration).not.toContain('DELETE FROM public.star_transactions WHERE card_id = v_card.id');
+    expect(cleanupMigration).not.toContain('DELETE FROM public.star_transfers WHERE card_id = v_card.id');
+  });
 });
