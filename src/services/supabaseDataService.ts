@@ -409,6 +409,7 @@ export function mapCardRow(row: any): TestCard {
     isPaused: Boolean(row.is_paused ?? false),
     isPinned: Boolean(row.is_pinned ?? false),
     isSuspended: Boolean(row.is_suspended ?? false),
+    isHidden: Boolean(row.is_hidden ?? false),
     createdAt: row.created_at ?? new Date().toISOString(),
   };
 }
@@ -2038,6 +2039,26 @@ export class SupabaseDataService {
     if (data) {
       this.upsertCardCache(mapCardRow(data));
     }
+  }
+
+  public async setCardHidden(cardId: string, isHidden: boolean): Promise<void> {
+    this.assertAuthenticatedSession('إخفاء أو إظهار البطاقة');
+    const { data, error } = await supabase.rpc('admin_set_card_visibility_atomic', {
+      p_card_id: cardId,
+      p_is_hidden: isHidden,
+    });
+    if (error) {
+      throw new Error(formatSupabaseError(error, 'تعذر تغيير ظهور البطاقة.'));
+    }
+    const { data: row, error: fetchError } = await supabase
+      .from('cards')
+      .select('*')
+      .eq('id', cardId)
+      .maybeSingle();
+    if (fetchError) {
+      throw new Error(formatSupabaseError(fetchError, 'تم تحديث الظهور لكن تعذر تحديث بيانات البطاقة محلياً.'));
+    }
+    if (row) this.upsertCardCache(mapCardRow(row));
   }
 
   public async deleteCardWithCascade(cardId: string): Promise<void> {
