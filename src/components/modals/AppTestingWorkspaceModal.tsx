@@ -206,6 +206,12 @@ export const AppTestingWorkspaceModal: React.FC = () => {
   const [proofNote, setProofNote] = useState<string>('');
   const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
   const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
+  const [proofClockNow, setProofClockNow] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setProofClockNow(Date.now()), 30_000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   const selectedTask: IndividualTestTask | null = useMemo(() => {
     if (myTasks.length === 0) return null;
@@ -246,13 +252,36 @@ export const AppTestingWorkspaceModal: React.FC = () => {
     [selectedTaskProofs]
   );
 
-  const todaysDailyProof = useMemo(
+  const latestDailyProof = useMemo(
     () =>
-      selectedTaskProofs.find(
-        (p) => p.proofKind === 'daily' && p.proofUtcDate === serverUtcDate
-      ) || null,
-    [selectedTaskProofs, serverUtcDate]
+      selectedTaskProofs
+        .filter((p) => p.proofKind === 'daily')
+        .sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))[0] || null,
+    [selectedTaskProofs]
   );
+
+  const lastAcceptedProof = useMemo(
+    () =>
+      selectedTaskProofs
+        .filter((p) => p.status === 'accepted')
+        .sort((a, b) => Date.parse(b.submittedAt) - Date.parse(a.submittedAt))[0] || null,
+    [selectedTaskProofs]
+  );
+
+  const dailyProofWaitMs = lastAcceptedProof?.submittedAt
+    ? Math.max(0, Date.parse(lastAcceptedProof.submittedAt) + 24 * 60 * 60 * 1000 - proofClockNow)
+    : 0;
+  const hasPendingDailyProof = selectedTaskProofs.some(
+    (p) => p.proofKind === 'daily' && p.status === 'pending'
+  );
+  const canSubmitDailyProof = !hasPendingDailyProof && dailyProofWaitMs === 0;
+  const visibleDailyProof =
+    latestDailyProof &&
+    (latestDailyProof.status !== 'accepted' || dailyProofWaitMs > 0)
+      ? latestDailyProof
+      : null;
+  const dailyWaitHours = Math.floor(dailyProofWaitMs / (60 * 60 * 1000));
+  const dailyWaitMinutes = Math.floor((dailyProofWaitMs % (60 * 60 * 1000)) / (60 * 1000));
 
   const filteredIncomingProofs = useMemo(() => {
     if (incomingFilter === 'all') return incomingProofs;
@@ -827,7 +856,7 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                               <span className="font-black text-white">
                                 الإثبات اليومي — المكافأة +{selectedTask.dailyRewardStars} ⭐ (مرة كل 24 ساعة)
                               </span>
-                              {todaysDailyProof && (
+                              {visibleDailyProof && (
                                 <span
                                   className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                                     todaysDailyProof.status === 'accepted'
@@ -882,7 +911,7 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                                     type="file"
                                     accept="image/jpeg,image/png,image/webp"
                                     className="hidden"
-                                    disabled={isUploadingProof}
+                                    disabled={isUploadingProof || !canSubmitDailyProof}
                                     onChange={(e) => void handleUploadProof(e, selectedTask, 'daily')}
                                   />
                                 </label>
