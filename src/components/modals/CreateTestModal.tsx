@@ -348,8 +348,8 @@ export const CreateTestModal: React.FC = () => {
       setCreatedResult(result);
 
       addToast(
-        `تم نشر تطبيقك وحصلت على +${result.bonusAwarded} ⭐`,
-        `تم نشر بطاقة (${result.card.appName}) وإضافة +${result.bonusAwarded} نجمة إلى محفظتك فوراً.`,
+        `تم نشر تطبيقك وإضافة +${result.bonusAwarded} نجوم مخصصة له ⭐`,
+        `تم تمويل بطاقة (${result.card.appName}) برصيد خاص لا ينتقل إلى تطبيقاتك الأخرى.`,
         'success'
       );
     } catch (err: unknown) {
@@ -438,7 +438,7 @@ export const CreateTestModal: React.FC = () => {
               <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-xs text-amber-700 dark:text-amber-200 font-bold leading-relaxed space-y-1">
                 <p className="text-sm font-black flex items-center justify-center gap-1.5">
                   <Star className="w-4 h-4 text-amber-400 fill-amber-400" />
-                  <span>تمت إضافة +{createdResult.bonusAwarded} نجمة إلى محفظتك فوراً</span>
+                  <span>تمت إضافة +{createdResult.bonusAwarded} نجوم إلى رصيد هذه البطاقة فقط</span>
                 </p>
                 <p className="tabular-nums">
                   رصيدك المتاح الآن: {createdResult.wallet.availableStars} ⭐ (المحجوز:{' '}
@@ -446,8 +446,8 @@ export const CreateTestModal: React.FC = () => {
                 </p>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                عند بدء أي مختبر لتجربة تطبيقك، سيتم حجز {requiredPerTester} ⭐ مؤقتاً من رصيدك لضمان
-                صرف مكافآته اليومية عند اعتماد إثباتاته. يمكنك أيضاً كسب النجوم باختبار تطبيقات الآخرين.
+                عند انضمام المختبر تُحجز تكلفة إثباتاته من رصيد البطاقة أولاً، ثم من رصيدك العام إذا نفد رصيد البطاقة.
+                لا يمكن استخدام رصيد بطاقة أخرى لتمويل هذا التطبيق. تكسب نجمة عن كل إثبات تقبله.
               </p>
             </div>
 
@@ -478,16 +478,16 @@ export const CreateTestModal: React.FC = () => {
               <div className="flex items-center justify-between gap-2 font-black">
                 <span className="inline-flex items-center gap-1.5">
                   <Star className="w-4 h-4 text-amber-400 fill-amber-400 shrink-0" />
-                  <span>مكافأة النشر الفورية: +{starSettings.publishRewardStars} ⭐</span>
+                  <span>رصيد تمويل البطاقة عند النشر: +{starSettings.publishRewardStars} ⭐</span>
                 </span>
                 <span className="tabular-nums text-[11px]">
                   رصيدك المتاح: {wallet?.availableStars ?? 0} ⭐
                 </span>
               </div>
               <p className="text-[11px] leading-relaxed opacity-90">
-                تكلفة كل مختبر ينضم لتطبيقك هي {requiredPerTester} ⭐ ({starSettings.downloadProofRewardStars}⭐
-                للتنزيل + {starSettings.dailyProofRewardStars}⭐ × {starSettings.testingDurationDays} يوماً)،
-                وتُحجز مؤقتاً فقط عند انضمام المختبر الفعلي.
+                يحصل هذا التطبيق على رصيد خاص به لا ينتقل إلى بطاقاتك الأخرى. تُستهلك نجوم البطاقة أولاً،
+                ثم يُستخدم رصيدك العام عند نفادها. تكلفة المختبر الواحد {requiredPerTester} ⭐
+                ({starSettings.downloadProofRewardStars}⭐ لإثبات التثبيت + {starSettings.dailyProofRewardStars}⭐ لكل يوم).
               </p>
             </div>
 
@@ -830,7 +830,7 @@ export const CreateTestModal: React.FC = () => {
                 ) : (
                   <>
                     <Send className="w-4 h-4" />
-                    <span>نشر التطبيق وكسب +{starSettings.publishRewardStars} ⭐</span>
+                    <span>نشر التطبيق وإضافة +{starSettings.publishRewardStars} ⭐ مخصصة</span>
                   </>
                 )}
               </button>
