@@ -151,6 +151,10 @@ export interface TestCard {
   packageName?: string;
   status: CardStatus;
   rewardStarsSnapshot: number;
+  cardStarAvailableStars?: number;
+  cardStarReservedStars?: number;
+  cardStarTotalFundedStars?: number;
+  cardStarTotalSpentStars?: number;
   downloadRewardSnapshot: number;
   dailyRewardSnapshot: number;
   requiredTestersCount?: number;
@@ -237,6 +241,7 @@ export interface UserWallet {
 }
 
 export type StarTransactionType =
+  | 'signup_bonus'
   | 'publish_bonus'
   | 'escrow_reserve'
   | 'escrow_release'
@@ -316,6 +321,8 @@ export interface IndividualTestTask {
   dailyRewardStars: number;
   reservedStarsTotal: number;
   reservedStarsRemaining: number;
+  cardReservedStarsRemaining: number;
+  walletReservedStarsRemaining: number;
   totalRewardPaid: number;
   daysCompleted: number;
   targetDays: number;
