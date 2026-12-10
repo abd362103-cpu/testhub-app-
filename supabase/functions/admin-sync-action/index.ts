@@ -489,7 +489,7 @@ serve(async (req) => {
       let authUsersDeleted = 0;
       const targetEmail = typeof rpcData.email === "string" ? rpcData.email.trim().toLowerCase() : "";
 
-      if (targetEmail !== "abd362103@gmail.com") {
+      if (targetEmail !== "lgzal2027@gmail.com") {
         for (const uid of allCleanupUids) {
           if (!isUuid(uid)) continue;
           try {
@@ -602,7 +602,7 @@ serve(async (req) => {
             ? rpcData.user.email.trim().toLowerCase()
             : "";
 
-      if (nextIsBanned !== null && targetEmail !== "abd362103@gmail.com") {
+      if (nextIsBanned !== null && targetEmail !== "lgzal2027@gmail.com") {
         const allTargetUids = [targetUserId];
 
         for (const uid of allTargetUids) {
