@@ -367,6 +367,7 @@ interface AppContextType {
   togglePinCard: (cardId: string) => Promise<void>;
   toggleSuspendCard: (cardId: string) => Promise<void>;
   setCardHidden: (cardId: string, isHidden: boolean) => Promise<void>;
+  setCardFrame: (cardId: string, frameStyle: string, frameScope: string) => Promise<void>;
   updateUserAccountStatus: (
     userId: string,
     updates: { isAdmin?: boolean; isBanned?: boolean; isRestricted?: boolean }
@@ -2455,6 +2456,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const setCardFrame = async (cardId: string, frameStyle: string, frameScope: string) => {
+    if (!isAdmin && !hasStaffPermission('manage_cards')) {
+      addToast('صلاحية غير متاحة', 'تغيير إطارات البطاقات متاح للإدارة فقط.', 'warning');
+      return;
+    }
+    try {
+      await supabaseData.setCardFrame(cardId, frameStyle, frameScope);
+      setCards((prev) => prev.map((item) => item.id === cardId
+        ? { ...item, frameStyle: frameStyle as TestCard['frameStyle'], frameScope: frameScope as TestCard['frameScope'] }
+        : item));
+      addToast('تم تحديث إطار البطاقة', 'تم تطبيق الإطار وحفظه لجميع المستخدمين.', 'success');
+    } catch (err) {
+      addToast('تعذر تطبيق الإطار', formatSupabaseError(err, 'فشل حفظ إطار البطاقة.'), 'error');
+      throw err;
+    }
+  };
+
   const updateUserAccountStatus = async (
     userId: string,
     updates: { isAdmin?: boolean; isBanned?: boolean; isRestricted?: boolean }
@@ -2777,6 +2795,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         togglePinCard,
         toggleSuspendCard,
         setCardHidden,
+        setCardFrame,
         updateUserAccountStatus,
         updateUserGovernance,
         deleteUserAccount,
