@@ -387,7 +387,7 @@ export function mapCardRow(row: any): TestCard {
     packageName,
     status: normalizeCardStatus(row),
     rewardStarsSnapshot: Number.isFinite(rewardSnap) ? rewardSnap : 15,
-    downloadRewardSnapshot: Number.isFinite(dlSnap) ? dlSnap : 3,
+    downloadRewardSnapshot: Number.isFinite(dlSnap) ? dlSnap : 1,
     dailyRewardSnapshot: Number.isFinite(dailySnap) ? dailySnap : 1,
     requiredTestersCount:
       row.required_testers_count !== undefined && row.required_testers_count !== null
