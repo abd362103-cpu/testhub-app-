@@ -68,7 +68,7 @@ export const DEFAULT_ANNOUNCEMENT_MARQUEE_SETTINGS: AnnouncementMarqueeSettings 
 
 export const DEFAULT_STAR_SYSTEM_SETTINGS: StarSystemSettings = {
   publishRewardStars: 5,
-  downloadProofRewardStars: 3,
+  downloadProofRewardStars: 1,
   dailyProofRewardStars: 1,
   missedDayPenaltyStars: 2,
   commitmentBonusStars: 5,
@@ -182,6 +182,9 @@ function createAdaptivePoller(onTick: () => void, initialMs: number) {
 }
 
 let sharedAudioContext: AudioContext | null = null;
+
+let myCardStarBalancesCache = new Map<string, any>();
+let myCardStarBalancesFetchedAt = 0;
 
 function getSharedAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -368,7 +371,7 @@ export function mapCardRow(row: any): TestCard {
   const webOptInUrl = row.web_opt_in_url ?? row.opt_in_url ?? '';
   const packageName =
     row.package_name ?? extractPackageNameFromAppUrls(downloadUrl, webOptInUrl) ?? undefined;
-  const dlSnap = Number(row.download_reward_snapshot ?? 3);
+  const dlSnap = Number(row.download_reward_snapshot ?? 1);
   const dailySnap = Number(row.daily_reward_snapshot ?? 1);
   const maxDays = Number(row.max_daily_days ?? 14) || 14;
   const rewardSnap = Number(row.reward_stars_snapshot ?? dlSnap + dailySnap * maxDays);
@@ -383,7 +386,7 @@ export function mapCardRow(row: any): TestCard {
     appName: row.app_name ?? '',
     packageName,
     status: normalizeCardStatus(row),
-    rewardStarsSnapshot: Number.isFinite(rewardSnap) ? rewardSnap : 17,
+    rewardStarsSnapshot: Number.isFinite(rewardSnap) ? rewardSnap : 15,
     downloadRewardSnapshot: Number.isFinite(dlSnap) ? dlSnap : 3,
     dailyRewardSnapshot: Number.isFinite(dailySnap) ? dailySnap : 1,
     requiredTestersCount:
@@ -866,10 +869,12 @@ export function mapTaskRow(raw: any): IndividualTestTask {
     downloadLinkClickedAt: raw.download_link_clicked_at ?? null,
     downloadProofStatus: raw.download_proof_status ?? 'not_submitted',
     downloadProofRewarded: Boolean(raw.download_proof_rewarded),
-    downloadRewardStars: Number(raw.download_reward_stars ?? 3),
+    downloadRewardStars: Number(raw.download_reward_stars ?? 1),
     dailyRewardStars: Number(raw.daily_reward_stars ?? 1),
-    reservedStarsTotal: Number(raw.reserved_stars_total ?? 17),
+    reservedStarsTotal: Number(raw.reserved_stars_total ?? 15),
     reservedStarsRemaining: Number(raw.reserved_stars_remaining ?? 0),
+    cardReservedStarsRemaining: Number(raw.card_reserved_stars_remaining ?? 0),
+    walletReservedStarsRemaining: Number(raw.wallet_reserved_stars_remaining ?? raw.reserved_stars_remaining ?? 0),
     totalRewardPaid: Number(raw.total_reward_paid ?? 0),
     daysCompleted: Number(raw.days_completed ?? 0),
     targetDays: Number(raw.target_days ?? 14),
@@ -1805,7 +1810,37 @@ export class SupabaseDataService {
       throw new Error(formatSupabaseError(baseError, 'فشل جلب التطبيقات من قاعدة البيانات.'));
     }
 
-    const mapped = sortByCreatedAtDesc(deduplicateById(baseRows.map(mapCardRow)));
+    if (getCurrentAuthUid() && Date.now() - myCardStarBalancesFetchedAt > 15000) {
+      try {
+        const { data: balances, error: balancesError } = await supabase.rpc('get_my_card_star_balances');
+        if (!balancesError && Array.isArray(balances)) {
+          myCardStarBalancesCache = new Map(
+            balances.map((row: any) => [String(row.card_id), row])
+          );
+          myCardStarBalancesFetchedAt = Date.now();
+        }
+      } catch {
+        // Card-specific balances are supplemental; do not block public card loading.
+      }
+    }
+
+    const mapped = sortByCreatedAtDesc(
+      deduplicateById(
+        baseRows.map((row) => {
+          const card = mapCardRow(row);
+          const funding = myCardStarBalancesCache.get(card.id);
+          return funding
+            ? {
+                ...card,
+                cardStarAvailableStars: Number(funding.available_stars ?? 0),
+                cardStarReservedStars: Number(funding.reserved_stars ?? 0),
+                cardStarTotalFundedStars: Number(funding.total_funded_stars ?? 0),
+                cardStarTotalSpentStars: Number(funding.total_spent_stars ?? 0),
+              }
+            : card;
+        })
+      )
+    );
     this.cardsCache = mapped;
     this.notifyCardListeners(mapped);
     return mapped;
