@@ -515,6 +515,14 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                       </div>
                     </div>
 
+                    <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-3 text-[11px] leading-relaxed text-amber-100">
+                      <p className="font-black text-amber-300 mb-1">تذكير مهم — هذا التطبيق ضمن اختباراتك</p>
+                      أبقِ التطبيق مثبتاً على هاتفك طوال مدة الاختبار ({selectedTask.targetDays} يوماً)، وافتحه يومياً.
+                      إثبات التثبيت الأول يكون بلقطة شاشة من صفحة التطبيق في Google Play بعد التثبيت،
+                      ثم ارفع كل يوم لقطة شاشة حديثة من داخل التطبيق لإثبات استخدامه.
+                      تُصرف نجمة واحدة عن كل إثبات يقبله صاحب التطبيق.
+                    </div>
+
                     {/* Phase 1: Mandatory 4-Step Sequential Verification */}
                     <div className="space-y-3">
                       <h5 className="text-xs font-black text-indigo-300 flex items-center gap-1.5">
