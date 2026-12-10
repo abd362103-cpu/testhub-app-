@@ -544,7 +544,15 @@ describe('Individual Star System & Security Suite', () => {
     ).toContain('إثبات التحميل');
     expect(
       formatSupabaseError({ message: 'Daily proof already submitted for today' }, 'fallback')
-    ).toContain('UTC');
+    ).toContain('لا يمكن تكرار الإرسال');
+    expect(
+      formatSupabaseError({
+        message: 'Daily proof can be submitted only once every 24 hours after the previous accepted proof',
+      }, 'fallback')
+    ).toContain('24 ساعة كاملة');
+    expect(
+      formatSupabaseError({ message: 'Daily proof already pending review' }, 'fallback')
+    ).toContain('قيد المراجعة');
   });
 
   it('maps individual tasks, download/daily proofs, star ledger transactions, transfers, and violations accurately', () => {
