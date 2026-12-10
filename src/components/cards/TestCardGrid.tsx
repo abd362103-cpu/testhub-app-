@@ -428,13 +428,16 @@ export const TestCardGrid: React.FC = () => {
                   <div className="flex items-center justify-between font-black text-amber-200">
                     <span className="inline-flex items-center gap-1">
                       <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
-                      <span>إجمالي مكافأة الاختبار</span>
+                      <span>إجمالي مكافآت الإثباتات المحتملة</span>
                     </span>
                     <span className="tabular-nums">+{card.rewardStarsSnapshot} ⭐</span>
                   </div>
                   <p className="text-[10px] text-amber-200/80 tabular-nums">
-                    تنزيل +{card.downloadRewardSnapshot}⭐ + يومي +{card.dailyRewardSnapshot}⭐ ×{' '}
+                    إثبات التثبيت +{card.downloadRewardSnapshot}⭐ + يومي +{card.dailyRewardSnapshot}⭐ ×{' '}
                     {card.maxDailyDays} يوماً
+                  </p>
+                  <p className="text-[10px] text-amber-100/75 leading-relaxed">
+                    تُصرف نجمة واحدة عن كل إثبات يقبله صاحب التطبيق؛ والمكافأة ليست دفعة مسبقة.
                   </p>
                 </div>
 
@@ -572,7 +575,7 @@ export const TestCardGrid: React.FC = () => {
                       ) : (
                         <>
                           <Star className="w-4 h-4 text-amber-300 fill-amber-300 shrink-0" />
-                          <span>ابدأ الاختبار واربح +{card.rewardStarsSnapshot} ⭐</span>
+                          <span>ابدأ الاختبار واربح حتى +{card.rewardStarsSnapshot} ⭐</span>
                         </>
                       )}
                     </button>
