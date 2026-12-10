@@ -1165,25 +1165,8 @@ export class SupabaseDataService {
             p_name: params.name,
             p_avatar_url: params.avatarUrl,
           }),
-        verifyWalletInitialized: async (resolvedUserId) => {
-          const { data, error } = await supabase
-            .from('user_wallets')
-            .select('user_id')
-            .eq('user_id', resolvedUserId)
-            .maybeSingle();
-          if (error) {
-            throw new AuthSyncDiagnosticError({
-              stage: 'wallet_init',
-              code: String(error.code || 'WALLET_VERIFY_FAILED'),
-              userMessage: formatSupabaseError(
-                error,
-                'تعذر التحقق من إنشاء محفظة النجوم (user_wallets) في قاعدة البيانات.'
-              ),
-              technicalReason: sanitizeDiagnosticText(String(error.message || '')),
-            });
-          }
-          return Boolean(data && String(data.user_id || '').trim() === resolvedUserId);
-        },
+        // sync_verified_user_profile_atomic creates/locks the wallet in the
+        // same database transaction, so a second SELECT here only adds latency.
       },
       account,
       hints
