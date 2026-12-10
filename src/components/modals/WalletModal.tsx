@@ -15,6 +15,7 @@ import {
 import type { StarTransactionType, StarTransferType } from '../../types';
 
 const TX_TYPE_LABELS: Record<StarTransactionType, string> = {
+  signup_bonus: 'مكافأة التسجيل الأول',
   publish_bonus: 'مكافأة نشر تطبيق',
   escrow_reserve: 'حجز مؤقت لمهمة اختبار',
   escrow_release: 'تحرير حجز أو استرجاع رصيد',
