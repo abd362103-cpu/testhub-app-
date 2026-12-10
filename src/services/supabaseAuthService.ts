@@ -383,11 +383,13 @@ export const supabaseAuthService = {
     ensureOnline();
     requireSupabaseConfigured();
 
-    const origin = getRedirectOrigin();
+    // Always return OAuth users to the hosted application. The Studio preview can
+    // expose localhost:3000 as window.location.origin, which is not reachable by users.
+    const redirectTo = 'https://testhub.ai.studio/';
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        ...(origin ? { redirectTo: origin } : {}),
+        redirectTo,
         queryParams: {
           access_type: 'offline',
           prompt: 'consent',
