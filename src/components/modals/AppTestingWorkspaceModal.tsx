@@ -859,30 +859,38 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                               {visibleDailyProof && (
                                 <span
                                   className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                                    todaysDailyProof.status === 'accepted'
+                                    visibleDailyProof.status === 'accepted'
                                       ? 'bg-emerald-500/20 text-emerald-300'
-                                      : todaysDailyProof.status === 'rejected'
+                                      : visibleDailyProof.status === 'rejected'
                                         ? 'bg-rose-500/20 text-rose-300'
                                         : 'bg-amber-500/20 text-amber-300'
                                   }`}
                                 >
-                                  {todaysDailyProof.status === 'accepted'
-                                    ? 'مقبول اليوم ✓'
-                                    : todaysDailyProof.status === 'rejected'
+                                  {visibleDailyProof.status === 'accepted'
+                                    ? 'مقبول — انتظر موعد الإثبات التالي ✓'
+                                    : visibleDailyProof.status === 'rejected'
                                       ? 'مرفوض — أعد الرفع'
                                       : 'بانتظار المراجعة'}
                                 </span>
                               )}
                             </div>
 
-                            {todaysDailyProof?.status === 'rejected' &&
-                              todaysDailyProof.rejectionReason && (
+                            {visibleDailyProof?.status === 'rejected' &&
+                              visibleDailyProof.rejectionReason && (
                                 <p className="text-[11px] text-rose-300 bg-rose-950/60 border border-rose-500/35 rounded-xl p-2.5">
-                                  سبب الرفض: {todaysDailyProof.rejectionReason}
+                                  سبب الرفض: {visibleDailyProof.rejectionReason}
                                 </p>
                               )}
 
-                            {(!todaysDailyProof || todaysDailyProof.status === 'rejected') && (
+                            {dailyProofWaitMs > 0 && (
+                              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] font-bold text-amber-200">
+                                لا يمكن إرسال إثبات جديد قبل مرور 24 ساعة كاملة على آخر إثبات مقبول.
+                                الوقت المتبقي تقريباً: {dailyWaitHours} ساعة و{dailyWaitMinutes} دقيقة.
+                              </div>
+                            )}
+
+                            {canSubmitDailyProof &&
+                              (!visibleDailyProof || visibleDailyProof.status === 'rejected') && (
                               <div className="space-y-2.5">
                                 <input
                                   type="text"
@@ -901,7 +909,7 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                                     <>
                                       <Upload className="w-4 h-4" />
                                       <span>
-                                        {todaysDailyProof?.status === 'rejected'
+                                        {visibleDailyProof?.status === 'rejected'
                                           ? 'إعادة رفع إثبات اليوم (لقطة شاشة جديدة)'
                                           : 'رفع إثبات الاختبار اليومي (+1⭐)'}
                                       </span>
@@ -918,9 +926,9 @@ export const AppTestingWorkspaceModal: React.FC = () => {
                               </div>
                             )}
 
-                            {todaysDailyProof && todaysDailyProof.status !== 'rejected' && (
+                            {visibleDailyProof && visibleDailyProof.status !== 'rejected' && (
                               <PrivateProofScreenshotPreview
-                                storagePath={todaysDailyProof.storagePath}
+                                storagePath={visibleDailyProof.storagePath}
                                 alt={`إثبات اليوم ${serverUtcDate}`}
                               />
                             )}
