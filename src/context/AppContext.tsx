@@ -735,26 +735,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clearUserPreviewCache(finalUser.id);
       syncedAuthUidRef.current = authUser.id;
       syncedUserUidRef.current = finalUser.id;
-      const authSync = await syncSupabaseRealtimeAuth({ expectedUid: authUser.id });
-      if (cancelled || gen !== authGenRef.current) return;
+      // The verified profile RPC has completed. Do not make the first visible
+      // authenticated render wait for the Realtime WebSocket handshake.
       setCurrentUser((prev) => (isSameUserAccount(prev, finalUser) ? prev : finalUser));
       setAuthFeedback((prev) => (prev?.type === 'warning' ? null : prev));
-      if (authSync.authenticated) {
-        void refreshIndividualTestingStateRef.current?.();
-        const canFetchAllAdminCards = Boolean(
-          finalUser.isEmailVerified &&
-            !finalUser.isBanned &&
-            (finalUser.isAdmin || finalUser.staffPermissions?.manage_cards)
-        );
-        void supabaseData
-          .fetchAllCards({ preferAdminRpc: canFetchAllAdminCards })
-          .then((cardsList) => {
-            if (!cancelled && gen === authGenRef.current) {
-              setCards(cardsList);
-            }
-          })
-          .catch(() => {});
-      }
+      void syncSupabaseRealtimeAuth({ expectedUid: authUser.id })
+        .then((authSync) => {
+          if (cancelled || gen !== authGenRef.current || !authSync.authenticated) return;
+          void refreshIndividualTestingStateRef.current?.();
+          const canFetchAllAdminCards = Boolean(
+            finalUser.isEmailVerified &&
+              !finalUser.isBanned &&
+              (finalUser.isAdmin || finalUser.staffPermissions?.manage_cards)
+          );
+          void supabaseData
+            .fetchAllCards({ preferAdminRpc: canFetchAllAdminCards })
+            .then((cardsList) => {
+              if (!cancelled && gen === authGenRef.current) {
+                setCards(cardsList);
+              }
+            })
+            .catch(() => {});
+        })
+        .catch(() => {});
     };
 
     const runSyncWithRecovery = async (
@@ -1545,21 +1548,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const activeAuthUid = getCurrentAuthUid() || finalUser.id;
       syncedAuthUidRef.current = getCurrentAuthUid();
       syncedUserUidRef.current = finalUser.id;
-      await syncSupabaseRealtimeAuth({ expectedUid: activeAuthUid });
+      // Profile synchronization is authoritative; Realtime setup and the
+      // welcome notification are background work and must not delay login UI.
+      void syncSupabaseRealtimeAuth({ expectedUid: activeAuthUid }).catch((syncErr) => {
+        console.warn('Login Realtime sync warning:', syncErr);
+      });
       setCurrentUser(finalUser);
       setIsAuthModalOpen(false);
       void refreshIndividualTestingState();
-      try {
-        await supabaseData.addNotification({
+      void supabaseData
+        .addNotification({
           recipientId: finalUser.id,
           title: 'تسجيل الدخول',
           message: `أهلاً بعودتك يا ${finalUser.name}!`,
           type: 'success',
           playSound: soundEnabled,
+        })
+        .catch((notifErr) => {
+          console.warn('Login notification warning:', notifErr);
         });
-      } catch (notifErr) {
-        console.warn('Login notification warning:', notifErr);
-      }
       return true;
     } catch (err: unknown) {
       const msg = mapAuthErrorMessage(err, 'البريد أو كلمة المرور غير صحيحة.');
