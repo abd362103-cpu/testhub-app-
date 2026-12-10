@@ -133,11 +133,11 @@ BEGIN
     '    ) THEN' || E'\n' ||
     '      RAISE EXCEPTION ''Daily proof already pending review'';' || E'\n' ||
     '    END IF;' || E'\n' || E'\n' ||
-    '    SELECT max(reviewed_at) INTO v_last_accepted_at' || E'\n' ||
+    '    SELECT max(submitted_at) INTO v_last_accepted_at' || E'\n' ||
     '    FROM public.individual_proofs' || E'\n' ||
     '    WHERE task_id = p_task_id' || E'\n' ||
     '      AND status = ''accepted''' || E'\n' ||
-    '      AND reviewed_at IS NOT NULL;' || E'\n' || E'\n' ||
+    '      AND submitted_at IS NOT NULL;' || E'\n' || E'\n' ||
     '    IF v_last_accepted_at IS NOT NULL AND v_now < v_last_accepted_at + interval ''24 hours'' THEN' || E'\n' ||
     '      RAISE EXCEPTION ''Daily proof can be submitted only once every 24 hours after the previous accepted proof'';' || E'\n' ||
     '    END IF;' || E'\n' || E'\n' ||
