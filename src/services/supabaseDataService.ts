@@ -750,9 +750,29 @@ export async function publishIndividualCardWithDeps(
   params.onStageChange?.('wallet_bonus');
 
   const payload: any = Array.isArray(data) ? data[0] : data;
-  const card = mapCardRow(payload.card);
+  let card = mapCardRow(payload.card);
   const wallet = mapWalletRow(payload.wallet);
   const bonusAwarded = Number(payload.bonus_awarded ?? 0);
+
+  try {
+    const { data: balances, error: balanceError } = await supabase.rpc('get_my_card_star_balances');
+    if (!balanceError && Array.isArray(balances)) {
+      myCardStarBalancesCache = new Map(balances.map((row: any) => [String(row.card_id), row]));
+      myCardStarBalancesFetchedAt = Date.now();
+      const funding = myCardStarBalancesCache.get(card.id);
+      if (funding) {
+        card = {
+          ...card,
+          cardStarAvailableStars: Number(funding.available_stars ?? 0),
+          cardStarReservedStars: Number(funding.reserved_stars ?? 0),
+          cardStarTotalFundedStars: Number(funding.total_funded_stars ?? 0),
+          cardStarTotalSpentStars: Number(funding.total_spent_stars ?? 0),
+        };
+      }
+    }
+  } catch {
+    // The card was published successfully; the optional balance refresh must not fail publishing.
+  }
 
   deps.onCardPublished?.(card);
 
